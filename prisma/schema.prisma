@@ -494,7 +494,7 @@ model Reservation {
 
   tenant    Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   client    Client  @relation(fields: [clientId], references: [id])
-  vehicle   Vehicle @relation(fields: [vehicleId], references: [id])
+  vehicle   Vehicle? @relation(fields: [vehicleId], references: [id]) // opcional: se asigna después o al entregar
   creator   User    @relation("ReservationCreatedBy", fields: [createdBy], references: [id])
   confirmer User?   @relation("ReservationConfirmedBy", fields: [confirmedBy], references: [id])
 
