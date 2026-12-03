@@ -11,6 +11,7 @@ import { getContractTermsBi } from '@/lib/contractTerms'
 import ConfigTabs, { type ConfigTabId } from './ConfigTabs'
 import CurrencyForm from './CurrencyForm'
 import { getCurrencySettings } from '@/lib/currency'
+import { isAdminRole } from '@/lib/roles'
 
 // Definido aquí (no en ConfigTabs) porque los valores exportados de un módulo 'use client'
 // no se pueden usar directamente en un Server Component.
@@ -45,7 +46,7 @@ export default async function ConfiguracionPage({ searchParams }: Props) {
 
   const settings = (tenant?.settings as Record<string, string>) ?? {}
   const reservationPrices = getReservationPrices(tenant?.settings)
-  const isAdmin = profile.role === 'admin' || profile.role === 'superadmin'
+  const isAdmin = isAdminRole(profile.role)
 
   const vehicleCount = vehicles?.length ?? 0
   const initialTab: ConfigTabId = CONFIG_TAB_IDS.includes(tab as ConfigTabId) ? (tab as ConfigTabId) : 'negocio'

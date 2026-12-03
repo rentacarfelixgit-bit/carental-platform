@@ -5,6 +5,8 @@
 import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
+import { isLimitedRole } from '@/lib/roles'
+import { auxiliarCanAttend } from '@/lib/auxiliarScope'
 import { rentalFolio, rentalKind } from '@/lib/rentalLabels'
 import { SWAP_REASONS, type SwapReason } from '@/lib/vehicleSwap'
 import StartSwapForm from './StartSwapForm'
@@ -22,8 +24,12 @@ export default async function CambioVehiculoPage({ params }: Props) {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) redirect('/login')
-  const { data: profile } = await supabase.from('users').select('tenant_id').eq('id', user.id).single()
+  const { data: profile } = await supabase.from('users').select('tenant_id, role').eq('id', user.id).single()
   if (!profile?.tenant_id) redirect('/login')
+  // El auxiliar solo continúa cambios ya iniciados (recibir / entregar); iniciar o cancelar lo hace el agente
+  const isAux = isLimitedRole(profile.role)
+  // El auxiliar solo atiende las rentas de su lista de hoy (no puede abrir otras aunque tenga el enlace)
+  if (isLimitedRole(profile.role) && !(await auxiliarCanAttend(supabase, profile.tenant_id, id))) redirect('/dashboard/inspeccion-vehiculos')
 
   const { data: rental } = await supabase
     .from('reservations')
@@ -52,11 +58,11 @@ export default async function CambioVehiculoPage({ params }: Props) {
   return (
     <div className="p-6 max-w-2xl mx-auto">
       <div className="mb-6">
-        <Link href={`/dashboard/reservas/${id}`} className="inline-flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-700 mb-4">
+        <Link href={isAux ? '/dashboard/inspeccion-vehiculos' : `/dashboard/reservas/${id}`} className="inline-flex items-center gap-1.5 text-sm text-gray-500 hover:text-gray-700 mb-4">
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
           </svg>
-          {rentalKind(rental.origin)} {folio}
+          {isAux ? 'Insp. de Veh.' : <>{rentalKind(rental.origin)} {folio}</>}
         </Link>
         <h1 className="text-xl font-semibold text-gray-900">Cambio de vehículo</h1>
         <p className="text-sm text-gray-500 mt-0.5">{one<{ full_name: string } | null>(rental.clients)?.full_name} · {vLabel(current)}</p>
@@ -72,7 +78,7 @@ export default async function CambioVehiculoPage({ params }: Props) {
                   {SWAP_REASONS[open.reason as SwapReason]?.label} · {open.keep_price ? 'sin alterar precio' : `nuevo total ${money(open.new_total)}`}
                 </p>
               </div>
-              {openInspections.size === 0 && <CancelSwapButton swapId={open.id} />}
+              {openInspections.size === 0 && !isAux && <CancelSwapButton swapId={open.id} />}
             </div>
             <ol className="space-y-3">
               {[
@@ -105,11 +111,13 @@ export default async function CambioVehiculoPage({ params }: Props) {
             {open.keep_price ? '' : ' y el total'}, y queda en el historial de cambios.
           </p>
         </div>
-      ) : rental.status === 'active' ? (
+      ) : rental.status === 'active' && !isAux ? (
         <StartSwapForm reservationId={id} currentVehicle={vLabel(current)} />
       ) : (
         <div className="bg-white border border-gray-200 rounded-xl p-5 text-sm text-gray-600">
-          Solo se puede cambiar el vehículo de una renta <span className="font-medium">en uso</span>.
+          {isAux
+            ? 'No hay un cambio de vehículo en proceso. El cambio lo inicia el agente de renta.'
+            : <>Solo se puede cambiar el vehículo de una renta <span className="font-medium">en uso</span>.</>}
         </div>
       )}
 

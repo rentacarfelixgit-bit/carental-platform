@@ -3,6 +3,7 @@
 import { createClient } from '@/lib/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { BUILTIN_ITEMS, KINDS_BY_GROUP, CUSTOM_KEY_RE, MAX_CUSTOM_ITEMS, type CustomPriceItem } from '@/lib/reservationPrices'
+import { isAdminRole } from '@/lib/roles'
 
 // ── Guardar datos del negocio ────────────────────────────────────────────────
 export async function saveBusinessData(formData: FormData) {
@@ -12,7 +13,7 @@ export async function saveBusinessData(formData: FormData) {
 
   const { data: profile } = await supabase
     .from('users').select('tenant_id, role').eq('id', user.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin'))
+  if (!profile || (!isAdminRole(profile.role)))
     return { error: 'Sin permisos' }
 
   // Leer settings actuales para hacer merge (no sobreescribir impuestos u otros campos)
@@ -54,7 +55,7 @@ export async function saveTaxSettings(taxes: {
 
   const { data: profile } = await supabase
     .from('users').select('tenant_id, role').eq('id', user.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin'))
+  if (!profile || (!isAdminRole(profile.role)))
     return { error: 'Sin permisos' }
 
   const { data: tenant } = await supabase
@@ -80,7 +81,7 @@ export async function saveVehicleRate(vehicleId: string, dailyRate: number) {
 
   const { data: profile } = await supabase
     .from('users').select('tenant_id, role').eq('id', user.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin'))
+  if (!profile || (!isAdminRole(profile.role)))
     return { error: 'Sin permisos' }
 
   const { error } = await supabase
@@ -108,7 +109,7 @@ export async function saveAllVehicleRates(
 
   const { data: profile } = await supabase
     .from('users').select('tenant_id, role').eq('id', user.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin'))
+  if (!profile || (!isAdminRole(profile.role)))
     return { error: 'Sin permisos' }
 
   const results = await Promise.all(
@@ -143,7 +144,7 @@ export async function saveReservationPrices(input: {
 
   const { data: profile } = await supabase
     .from('users').select('tenant_id, role').eq('id', user.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin'))
+  if (!profile || (!isAdminRole(profile.role)))
     return { error: 'Sin permisos' }
 
   // ── Conceptos creados por el negocio ──────────────────────────────────────
@@ -201,7 +202,7 @@ export async function saveCurrencySettings(input: {
   if (!user) return { error: 'No autenticado' }
   const { data: profile } = await supabase
     .from('users').select('tenant_id, role').eq('id', user.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin'))
+  if (!profile || (!isAdminRole(profile.role)))
     return { error: 'Sin permisos' }
 
   const code   = String(input.local_code ?? '').trim().toUpperCase()
@@ -238,7 +239,7 @@ export async function saveDropoffLocations(locations: { code: string; label: str
   if (!user) return { error: 'No autenticado' }
   const { data: profile } = await supabase
     .from('users').select('tenant_id, role').eq('id', user.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin')) return { error: 'Sin permisos' }
+  if (!profile || (!isAdminRole(profile.role))) return { error: 'Sin permisos' }
 
   if (!Array.isArray(locations) || locations.length > 40) return { error: 'Máximo 40 ubicaciones.' }
   const clean: { code: string; label: string }[] = []
@@ -272,7 +273,7 @@ export async function saveContractTerms(input: {
   if (!user) return { error: 'No autenticado' }
   const { data: profile } = await supabase
     .from('users').select('tenant_id, role').eq('id', user.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin')) return { error: 'Sin permisos' }
+  if (!profile || (!isAdminRole(profile.role))) return { error: 'Sin permisos' }
 
   const text = String(input.text ?? '').trim()
   const text_en = String(input.text_en ?? '').trim()

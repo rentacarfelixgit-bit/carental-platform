@@ -3,7 +3,9 @@
 import { createClient } from '@/lib/supabase/client'
 import { useEffect, useState } from 'react'
 
-export type UserRole = 'superadmin' | 'admin' | 'operator'
+import type { UserRole } from '@/lib/roles'
+import { isAdminRole } from '@/lib/roles'
+export type { UserRole }
 
 export interface CurrentUser {
   id: string
@@ -48,7 +50,7 @@ export function useUser(): UseUserReturn {
         email: authUser.email ?? '',
         tenantId,
         role,
-        isAdmin: role === 'admin' || role === 'superadmin',
+        isAdmin: isAdminRole(role),
         isSuperadmin: role === 'superadmin',
       })
       setLoading(false)

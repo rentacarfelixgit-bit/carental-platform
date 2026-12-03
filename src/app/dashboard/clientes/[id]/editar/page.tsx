@@ -7,6 +7,7 @@ import ClientForm from '../../ClientForm'
 import BlacklistSection from './BlacklistSection'
 import AuditHistoryLink from '@/components/dashboard/AuditHistoryLink'
 import RentalHistory from './RentalHistory'
+import { isAdminRole } from '@/lib/roles'
 
 interface BlacklistEntry {
   id: string
@@ -54,7 +55,7 @@ export default function EditarClientePage({ params }: { params: Promise<{ id: st
         .single()
         .then(({ data: profile }) => {
           if (!profile?.tenant_id) return
-          setIsAdmin(profile.role === 'admin')
+          setIsAdmin(isAdminRole(profile.role))
 
           // Fetch cliente filtrando por tenant_id (defensa en profundidad)
           supabase

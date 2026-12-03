@@ -8,6 +8,7 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
+import { canAccessPath, homeForRole, isAdminRole } from '@/lib/roles'
 
 // Rutas que no requieren autenticación
 const PUBLIC_ROUTES = ['/login', '/auth/callback']
@@ -105,9 +106,14 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL('/dashboard', request.url))
   }
 
+  // ── Roles restringidos (auxiliar, mecánico): solo sus secciones ───────────
+  if (pathname.startsWith('/dashboard') && !canAccessPath(userRole, pathname)) {
+    return NextResponse.redirect(new URL(homeForRole(userRole), request.url))
+  }
+
   // ── Rutas solo para admin ──────────────────────────────────────────────────
   if (ADMIN_ONLY_ROUTES.some((r) => pathname.startsWith(r))) {
-    if (userRole !== 'admin' && userRole !== 'superadmin') {
+    if (!isAdminRole(userRole)) {
       return NextResponse.redirect(new URL('/dashboard', request.url))
     }
   }

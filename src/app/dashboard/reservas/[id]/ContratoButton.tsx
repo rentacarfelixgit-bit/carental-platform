@@ -52,6 +52,8 @@ export interface ContractPrefill {
   deductible: number | null
   /** Tasa guardada en la renta (null = usar la de Configuración) */
   exchange_rate: number | null
+  /** Idioma elegido para imprimir el contrato */
+  contract_lang?: 'es' | 'en'
 }
 
 interface Props {
@@ -192,7 +194,7 @@ export default function ContratoButton({ reservationId, client, contract, defaul
   const hasAdjustments = !pricingChanged && savedTotal != null && Math.abs(savedTotal - breakdown.total) >= 0.01
 
   // Idioma en que se imprime el contrato (por ahora solo traduce la primera hoja)
-  const [printLang, setPrintLang] = useState<'es' | 'en'>('es')
+  const [printLang, setPrintLang] = useState<'es' | 'en'>(contract.contract_lang ?? 'es')
   const buildPrintUrl = (lang: string) => `/print/reservas/${reservationId}/contrato${lang === 'en' ? '?lang=en' : ''}`
   const printUrl = buildPrintUrl(printLang)
 

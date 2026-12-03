@@ -30,7 +30,8 @@ button.text-sm.bg-blue-600,
 button.bg-blue-600,
 button.text-sm.bg-gray-700,
 button.text-sm.bg-green-600,
-button.text-sm.bg-gray-900
+button.text-sm.bg-gray-900,
+button.text-sm.text-white
 {
   color: white!important;
 }

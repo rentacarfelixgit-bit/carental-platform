@@ -42,6 +42,7 @@ const ALERT_TYPE_LABELS: Record<string, string> = {
   insurance_renewal:    'Renovación de seguro',
   tires:                'Llantas',
   technical_inspection: 'Revisión técnica',
+  breakdown:            'Avería',
   custom:               'Personalizada',
 }
 
@@ -416,8 +417,8 @@ export default async function ReportesPage({ searchParams }: Props) {
                       </td>
                       <td className="px-4 py-2.5 font-medium text-gray-900">{c?.full_name ?? '—'}</td>
                       <td className="px-4 py-2.5 hidden sm:table-cell text-gray-600">
-                        {v?.brand} {v?.model}
-                        <span className="text-xs text-gray-400 ml-1 font-mono">{v?.plates}</span>
+                        {v ? <>{v.brand} {v.model}
+                        <span className="text-xs text-gray-400 ml-1 font-mono">{v.plates}</span></> : <span className="text-gray-400">Sin vehículo</span>}
                       </td>
                       <td className="px-4 py-2.5 hidden md:table-cell text-xs text-gray-500">
                         {new Date(r.start_date).toLocaleDateString('es-MX')} · {nights}d

@@ -2,6 +2,7 @@
 
 import { createClient } from '@/lib/supabase/server'
 import { revalidatePath } from 'next/cache'
+import { isAdminRole } from '@/lib/roles'
 
 export async function createBlock(formData: FormData) {
   const supabase = await createClient()
@@ -46,7 +47,7 @@ export async function deleteBlock(blockId: string) {
 
   const { data: profile } = await supabase
     .from('users').select('tenant_id, role').eq('id', user.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin'))
+  if (!profile || (!isAdminRole(profile.role)))
     return { error: 'Sin permisos' }
 
   const { error } = await supabase

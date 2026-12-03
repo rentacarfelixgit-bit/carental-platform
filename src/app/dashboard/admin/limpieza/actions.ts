@@ -4,6 +4,7 @@
 
 import { createClient } from '@/lib/supabase/server'
 import { revalidatePath } from 'next/cache'
+import { isAdminRole } from '@/lib/roles'
 
 async function getAdminContext() {
   const supabase = await createClient()
@@ -14,7 +15,7 @@ async function getAdminContext() {
     .select('tenant_id, role')
     .eq('id', user.id)
     .single()
-  if (!profile?.tenant_id || profile.role !== 'admin') return null
+  if (!profile?.tenant_id || !isAdminRole(profile.role)) return null
   return { supabase, tenantId: profile.tenant_id }
 }
 

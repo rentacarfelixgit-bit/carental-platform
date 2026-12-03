@@ -34,6 +34,7 @@ enum AlertType {
   insurance_renewal
   tires
   technical_inspection
+  breakdown // Avería
   custom
 
   @@map("alert_type")
@@ -203,8 +204,10 @@ enum PaymentMethod {
 
 enum UserRole {
   superadmin
+  propietario
   admin
-  operator
+  operator // "Agente de renta" en pantalla
+  auxiliar
 
   @@map("user_role")
 }
@@ -422,7 +425,7 @@ model Reservation {
   id          String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   tenantId    String            @map("tenant_id") @db.Uuid
   clientId    String            @map("client_id") @db.Uuid
-  vehicleId   String            @map("vehicle_id") @db.Uuid
+  vehicleId   String?           @map("vehicle_id") @db.Uuid // Opcional: se asigna después (agente) o al entregar (auxiliar)
   startDate   DateTime          @map("start_date") @db.Timestamptz(6)
   endDate     DateTime          @map("end_date") @db.Timestamptz(6)
   status      ReservationStatus @default(pending)

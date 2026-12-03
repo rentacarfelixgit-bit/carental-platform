@@ -5,8 +5,9 @@
 import { createClient } from '@/lib/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
+import { isAdminRole } from '@/lib/roles'
 
-const ALERT_TYPES = ['oil_change', 'insurance_renewal', 'tires', 'technical_inspection', 'custom'] as const
+const ALERT_TYPES = ['oil_change', 'insurance_renewal', 'tires', 'technical_inspection', 'breakdown', 'custom'] as const
 
 const AlertSchema = z.object({
   alert_type:  z.enum(ALERT_TYPES),
@@ -21,6 +22,7 @@ export type AlertFormState = {
   success?: boolean
 }
 
+// Crear y resolver alertas: propietario y administradores.
 async function getAdminContext() {
   const supabase = await createClient()
   const { data: { user } } = await supabase.auth.getUser()
@@ -33,7 +35,7 @@ async function getAdminContext() {
     .single()
 
   if (!profile?.tenant_id) return null
-  if (profile.role !== 'admin') return null
+  if (!isAdminRole(profile.role)) return null
 
   return { supabase, user, tenantId: profile.tenant_id }
 }
@@ -63,7 +65,11 @@ export async function createMaintenanceAlert(
       due_km:      parsed.data.due_km || null,
     })
 
-  if (error) return { error: error.message }
+  if (error) {
+    if (/invalid input value for enum/i.test(error.message))
+      return { error: 'Falta correr supabase_roles_nov2026.sql en Supabase para reportar averías.' }
+    return { error: error.message }
+  }
 
   revalidatePath(`/dashboard/flota/${vehicleId}/mantenimiento`)
   revalidatePath('/dashboard/flota')

@@ -9,6 +9,10 @@ import { z } from 'zod'
 import { REQUIRED_INSPECTION_ANGLES, PHOTO_ANGLES, angleLabel } from '@/lib/photoAngles'
 import { finalizeVehicleSwapIfComplete } from '@/lib/vehicleSwapFinalize'
 import { applyCloseAdjustment, previewClose, readCloseChoice, closeChoiceError, type CloseRow } from '@/lib/rentalClose'
+import { assignVehicleToRental } from '@/lib/vehicleAvailability'
+import { checkReturnAllowed } from '@/lib/returnGate'
+import { auxiliarCanAttend } from '@/lib/auxiliarScope'
+import { isLimitedRole } from '@/lib/roles'
 
 const VALID_TYPES      = ['checkout', 'checkin']     as const
 const VALID_FUEL       = ['full', 'three_quarters', 'half', 'quarter', 'empty'] as const
@@ -72,7 +76,7 @@ async function getContext() {
     .eq('id', user.id)
     .single()
   if (!profile?.tenant_id) return null
-  return { supabase, user, tenantId: profile.tenant_id }
+  return { supabase, user, tenantId: profile.tenant_id, role: profile.role as string }
 }
 
 // Mapa de sincronización de estados al completar una inspección
@@ -95,11 +99,14 @@ export async function createInspection(
 
   const ctx = await getContext()
   if (!ctx) return { error: 'No autorizado' }
+  // El auxiliar solo atiende las rentas de su lista de hoy
+  if (isLimitedRole(ctx.role) && !(await auxiliarCanAttend(ctx.supabase, ctx.tenantId, reservationId)))
+    return { error: 'Esta renta no está en tu lista de hoy. Pide al agente de renta que la habilite.' }
 
   // Verificar que la reserva pertenece al tenant y no está cancelada
   const { data: reservation } = await ctx.supabase
     .from('reservations')
-    .select('id, status, vehicle_id')
+    .select('id, status, vehicle_id, start_date, end_date')
     .eq('id', reservationId)
     .eq('tenant_id', ctx.tenantId)
     .single()
@@ -123,6 +130,31 @@ export async function createInspection(
       const { data: rec } = await ctx.supabase.from('inspections').select('id')
         .eq('swap_id', swapId).eq('type', 'checkin').maybeSingle()
       if (!rec) return { error: 'Primero registra la recepción del vehículo actual' }
+    }
+  }
+
+  // ── Entrega normal: vehículo elegido por el auxiliar (si la renta no tenía, o se entrega otro) ──
+  if (!swapId && parsed.data.type === 'checkout') {
+    const chosen = (formData.get('assign_vehicle_id') as string | null) || null
+    if (chosen && chosen !== reservation.vehicle_id) {
+      const res = await assignVehicleToRental(ctx.supabase, ctx.tenantId, reservation, chosen, {
+        from: new Date().toISOString(), markStatus: 'none', // al guardar la inspección queda "en uso"
+      })
+      if (res.error) return { error: res.error }
+      reservation.vehicle_id = chosen
+      inspectedVehicleId = chosen
+    }
+    if (!reservation.vehicle_id) return { error: 'Elige el vehículo que se entrega.' }
+  }
+
+  // Recepción final fuera de fecha: solo si la oficina la habilitó
+  if (!swapId && parsed.data.type === 'checkin') {
+    const { data: rr } = await ctx.supabase.from('reservations')
+      .select('id, start_date, end_date, total_amount, daily_rate, price_breakdown')
+      .eq('id', reservationId).eq('tenant_id', ctx.tenantId).single()
+    if (rr) {
+      const gate = await checkReturnAllowed(ctx.supabase, ctx.tenantId, rr as unknown as CloseRow)
+      if (!gate.allowed) return { error: `${gate.reason}: este regreso debe pasar por la oficina para que el agente habilite la recepción.` }
     }
   }
 
@@ -262,5 +294,6 @@ export async function createInspection(
   revalidatePath(`/dashboard/reservas/${reservationId}/inspecciones`)
   revalidatePath('/dashboard/contratos')
   revalidatePath('/dashboard/flota')
-  redirect(`/dashboard/reservas/${reservationId}/inspecciones`)
+  // Desde Inspección de vehículos se regresa a la lista del día
+  redirect(formData.get('from') === 'insp' ? '/dashboard/inspeccion-vehiculos' : `/dashboard/reservas/${reservationId}/inspecciones`)
 }

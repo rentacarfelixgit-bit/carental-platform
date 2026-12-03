@@ -155,8 +155,10 @@ export default async function ReservasPage({ searchParams }: Props) {
                         <p className="text-xs text-gray-400">{client?.id_number}</p>
                       </td>
                       <td className="px-4 py-3 hidden sm:table-cell">
-                        <p className="text-gray-700">{vehicle?.brand} {vehicle?.model}</p>
-                        <p className="text-xs font-mono text-gray-400">{vehicle?.plates}</p>
+                        {vehicle ? <>
+                          <p className="text-gray-700">{vehicle.brand} {vehicle.model}</p>
+                          <p className="text-xs font-mono text-gray-400">{vehicle.plates}</p>
+                        </> : <p className="text-xs text-amber-600">Sin vehículo</p>}
                       </td>
                       <td className="px-4 py-3 hidden md:table-cell text-xs text-gray-600">
                         <p>{new Date(r.start_date).toLocaleDateString('es-MX')} →</p>

@@ -10,6 +10,7 @@ const ALERT_TYPES: [string, string][] = [
   ['insurance_renewal',    'Renovación de seguro'],
   ['tires',                'Llantas'],
   ['technical_inspection', 'Revisión técnica'],
+  ['breakdown',            'Avería'],
   ['custom',               'Personalizada'],
 ]
 

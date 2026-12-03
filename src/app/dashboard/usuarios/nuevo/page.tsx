@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useEffect } from 'react'
 import Link from 'next/link'
 import { createUser, type CreateUserState } from '../actions'
+import { ASSIGNABLE_ROLES, ROLE_INFO } from '@/lib/roles'
 
 const initialState: CreateUserState = {}
 
@@ -77,8 +78,9 @@ export default function NuevoUsuarioPage() {
               defaultValue="operator"
               className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white disabled:opacity-50"
             >
-              <option value="operator">Operador — acceso a inspecciones y reservas</option>
-              <option value="admin">Administrador — acceso completo al tenant</option>
+              {ASSIGNABLE_ROLES.map(r => (
+                <option key={r} value={r}>{ROLE_INFO[r].label} — {ROLE_INFO[r].description}</option>
+              ))}
             </select>
             {state.fieldErrors?.role?.[0] && (
               <p className="mt-1 text-xs text-red-600">{state.fieldErrors.role[0]}</p>

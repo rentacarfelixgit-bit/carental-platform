@@ -5,10 +5,15 @@ import { redirect } from 'next/navigation'
 import { randomUUID } from 'crypto'
 import InspeccionForm from './InspeccionForm'
 import { previewClose, type CloseRow } from '@/lib/rentalClose'
+import { listAssignableVehicles } from '@/lib/vehicleAvailability'
+import { checkReturnAllowed } from '@/lib/returnGate'
+import { auxiliarCanAttend } from '@/lib/auxiliarScope'
+import { isLimitedRole } from '@/lib/roles'
+import Link from 'next/link'
 
 interface Props {
   params: Promise<{ id: string; type: string }>
-  searchParams: Promise<{ swap?: string }>
+  searchParams: Promise<{ swap?: string; vehiculo?: string; from?: string }>
 }
 
 export interface BaselinePhoto {
@@ -19,7 +24,7 @@ export interface BaselinePhoto {
 
 export default async function InspeccionTypePage({ params, searchParams }: Props) {
   const { id, type } = await params
-  const { swap: swapParam } = await searchParams
+  const { swap: swapParam, vehiculo: vehiculoParam, from } = await searchParams
 
   if (type !== 'checkout' && type !== 'checkin') redirect(`/dashboard/reservas/${id}/inspecciones`)
 
@@ -29,10 +34,12 @@ export default async function InspeccionTypePage({ params, searchParams }: Props
 
   const { data: profile } = await supabase
     .from('users')
-    .select('tenant_id')
+    .select('tenant_id, role')
     .eq('id', user.id)
     .single()
   if (!profile?.tenant_id) redirect('/login')
+  // El auxiliar solo atiende las rentas de su lista de hoy (no puede abrir otras aunque tenga el enlace)
+  if (isLimitedRole(profile.role) && !(await auxiliarCanAttend(supabase, profile.tenant_id, id))) redirect('/dashboard/inspeccion-vehiculos')
 
   const { data: reservation } = await supabase
     .from('reservations')
@@ -74,6 +81,48 @@ export default async function InspeccionTypePage({ params, searchParams }: Props
 
   if (existing) redirect(swapId ? `/dashboard/reservas/${id}/cambio-vehiculo` : `/dashboard/reservas/${id}/inspecciones`)
 
+  // Recepción final fuera de fecha: tiene que pasar por la oficina (el agente la habilita)
+  if (type === 'checkin' && !swapId) {
+    const gate = await checkReturnAllowed(supabase, profile.tenant_id, reservation as unknown as CloseRow)
+    if (!gate.allowed) {
+      return (
+        <div className="p-6 max-w-xl mx-auto">
+          <div className="rounded-xl border border-red-200 bg-red-50 p-5 space-y-3">
+            <h1 className="text-base font-semibold text-red-900">{gate.reason}: debe pasar por la oficina</h1>
+            <p className="text-sm text-red-800">
+              Hoy no es el día de regreso de esta renta. El cliente pasa con el agente de renta, que habilita la
+              recepción en su contrato; después aparece en Inspección de vehículos para recibir el vehículo.
+            </p>
+            <Link href="/dashboard/inspeccion-vehiculos" className="inline-block text-sm font-medium text-red-700 underline">
+              Volver a Inspección de vehículos
+            </Link>
+          </div>
+        </div>
+      )
+    }
+  }
+
+  // ── Entrega normal: el auxiliar elige el vehículo (si no tiene) o lo cambia por el que de verdad sale ──
+  let vehicleChoice: { currentId: string | null; chosenId: string | null; options: { id: string; label: string }[] } | null = null
+  if (type === 'checkout' && !swapId) {
+    const candidates = await listAssignableVehicles(supabase, profile.tenant_id, {
+      from: new Date().toISOString(), to: reservation.end_date, excludeReservationId: id,
+    })
+    const currentId = (reservation as unknown as { vehicle_id: string | null }).vehicle_id
+    const options = candidates.map(c => ({ id: c.id, label: `${c.brand} ${c.model} ${c.year} · ${c.color} · ${c.plates}` }))
+    // El vehículo asignado siempre aparece como opción, aunque hoy no salga como libre
+    if (currentId && v && !options.some(o => o.id === currentId)) {
+      options.unshift({ id: currentId, label: `${v.brand} ${v.model} · ${v.plates}` })
+    }
+    const chosen = vehiculoParam && candidates.find(c => c.id === vehiculoParam)
+    const chosenId = chosen ? chosen.id : currentId
+    if (chosen && chosen.id !== currentId) {
+      inspectedVehicleId = chosen.id
+      v = { brand: chosen.brand, model: chosen.model, plates: chosen.plates }
+    }
+    vehicleChoice = { currentId, chosenId, options }
+  }
+
   const vehicleLabel = v ? `${v.brand} ${v.model} · ${v.plates}` : ''
 
   // ── Fotos base del vehículo ──────────────────────────────────────────────
@@ -106,6 +155,8 @@ export default async function InspeccionTypePage({ params, searchParams }: Props
 
   return (
     <InspeccionForm
+      // Al cambiar el vehículo se reinicia el formulario (fotos e id de la inspección son de ese vehículo)
+      key={inspectedVehicleId ?? 'sin-vehiculo'}
       reservationId={id}
       type={type as 'checkout' | 'checkin'}
       vehicleLabel={vehicleLabel}
@@ -113,6 +164,8 @@ export default async function InspeccionTypePage({ params, searchParams }: Props
       inspectionId={inspectionId}
       baselinePhotos={baselinePhotos}
       swapId={swapId}
+      vehicleChoice={vehicleChoice}
+      fromInsp={from === 'insp' || isLimitedRole(profile.role)}
       closePreview={(() => {
         // Recepción final: ¿se regresó tarde o no tenía fecha de retorno?
         if (type !== 'checkin' || swapId) return null

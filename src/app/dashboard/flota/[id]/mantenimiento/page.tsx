@@ -6,12 +6,14 @@ import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import NewAlertForm from './NewAlertForm'
 import ResolveAlertButton from './ResolveAlertButton'
+import { isAdminRole } from '@/lib/roles'
 
 const ALERT_TYPE_LABELS: Record<string, string> = {
   oil_change:           'Cambio de aceite',
   insurance_renewal:    'Renovación de seguro',
   tires:                'Llantas',
   technical_inspection: 'Revisión técnica',
+  breakdown:            'Avería',
   custom:               'Personalizada',
 }
 
@@ -34,7 +36,7 @@ export default async function MantenimientoPage({ params }: Props) {
 
   if (!profile?.tenant_id) redirect('/login')
 
-  const isAdmin = profile.role === 'admin'
+  const isAdmin = isAdminRole(profile.role)
 
   // Datos del vehículo
   const { data: vehicle } = await supabase
@@ -87,7 +89,7 @@ export default async function MantenimientoPage({ params }: Props) {
         </div>
       </div>
 
-      {/* Formulario nueva alerta — solo admin */}
+      {/* Formulario nueva alerta — solo propietario / administradores */}
       {isAdmin && <NewAlertForm vehicleId={id} />}
 
       {/* Alertas abiertas */}

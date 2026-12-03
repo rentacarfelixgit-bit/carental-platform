@@ -7,6 +7,12 @@ import { redirect } from 'next/navigation'
 import StatusBadge from '../StatusBadge'
 import ReservationActions from './ReservationActions'
 import ContratoButton from './ContratoButton'
+import AssignVehicleButton from './AssignVehicleButton'
+import ReturnEnableButton from './ReturnEnableButton'
+import { loadVehicleDocuments, VEHICLE_DOC_LABELS } from '@/lib/vehicleDocuments'
+import { returnWindow, outOfDateReason } from '@/lib/returnWindow'
+import type { CloseRow } from '@/lib/rentalClose'
+import { isLimitedRole } from '@/lib/roles'
 import AuditHistoryLink from '@/components/dashboard/AuditHistoryLink'
 import { rentalFolio, rentalSection, rentalTitle } from '@/lib/rentalLabels'
 import { BREAKDOWN_SELECT, resolveBreakdown, getReservationPrices, getPriceCatalog, catalogFromBreakdown, mergeCatalog, getDropoffLocations } from '@/lib/reservationPrices'
@@ -18,6 +24,7 @@ import { SWAP_REASONS, type SwapReason } from '@/lib/vehicleSwap'
 import RentalEquipmentSection, { type RentalEquipmentRow, type RentalChargeRow } from './RentalEquipmentSection'
 import { EVENT_PEOPLE_SELECT, eventPeople, type CalendarEventRow, type CalendarEventType } from '@/lib/calendarEvents'
 import { isOpenEnded, effectiveEnd } from '@/lib/openEnded'
+import { isAdminRole } from '@/lib/roles'
 
 const EXTRA_LABELS: Record<string, string> = {
   gps:          'GPS',
@@ -49,12 +56,10 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
 
   if (!profile?.tenant_id) redirect('/login')
 
-  const isAdmin = profile.role === 'admin'
+  const isAdmin = isAdminRole(profile.role)
 
   const [
     { data: reservationRaw, error: reservationError, missingColumns },
-    { data: checkoutInspection },
-    { data: checkinInspection },
     { data: rawEvents },
     { data: changes },
     { data: rawEquipment },
@@ -83,22 +88,6 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
       }
       return { ...full, missingColumns: null as string | null }
     })(),
-    supabase
-      .from('inspections')
-      .select('id')
-      .eq('reservation_id', id)
-      .eq('tenant_id', profile.tenant_id)
-      .eq('type', 'checkout')
-      .is('swap_id', null)
-      .maybeSingle(),
-    supabase
-      .from('inspections')
-      .select('id')
-      .eq('reservation_id', id)
-      .eq('tenant_id', profile.tenant_id)
-      .eq('type', 'checkin')
-      .is('swap_id', null)
-      .maybeSingle(),
     supabase
       .from('calendar_events')
       .select(`id, type, title, notes, event_date, event_time, reservation_id, done, ${EVENT_PEOPLE_SELECT}`)
@@ -134,7 +123,7 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
       .eq('tenant_id', profile.tenant_id)
       .eq('status', 'in_progress')
       .maybeSingle(),
-    supabase.from('tenants').select('settings').eq('id', profile.tenant_id).single(),
+    supabase.from('tenants').select('settings, timezone').eq('id', profile.tenant_id).single(),
   ])
 
   // Una columna que falta en la BD hace fallar la consulta: mostrarlo en lugar de redirigir en silencio
@@ -155,8 +144,25 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const reservation = reservationRaw as any
 
-  const hasCheckout = !!checkoutInspection
-  const hasCheckin  = !!checkinInspection
+  // Idioma del contrato (consulta aparte: si aún no existe la columna, queda en español)
+  const { data: langRow } = await supabase.from('reservations').select('contract_lang')
+    .eq('id', id).eq('tenant_id', profile.tenant_id).maybeSingle()
+  const savedContractLang: 'es' | 'en' = (langRow as { contract_lang?: string } | null)?.contract_lang === 'en' ? 'en' : 'es'
+
+  // Recepción: ¿en fecha o fuera de fecha (debe habilitarla la oficina)? (consulta aparte, tolera columna inexistente)
+  const { data: retRow } = await supabase.from('reservations')
+    .select('return_enabled_at, enabler:users!reservations_return_enabled_by_fkey ( full_name )')
+    .eq('id', id).eq('tenant_id', profile.tenant_id).maybeSingle()
+  const returnEnabledAt = (retRow as { return_enabled_at?: string | null } | null)?.return_enabled_at ?? null
+  const returnEnabler = (() => {
+    const e = (retRow as { enabler?: { full_name: string } | { full_name: string }[] | null } | null)?.enabler
+    return (Array.isArray(e) ? e[0] : e)?.full_name ?? null
+  })()
+  const tenantTz = (tenantRow as { timezone?: string } | null)?.timezone ?? 'UTC'
+
+  // Documentos del vehículo (matrícula y seguro) para enviarlos al cliente
+  const vehicleIdForDocs = (reservation.vehicles as { id?: string } | null)?.id
+  const vehicleDocs = vehicleIdForDocs ? await loadVehicleDocuments(supabase, vehicleIdForDocs) : []
 
   const client  = reservation.clients  as unknown as {
     id: string; full_name: string; id_number: string; phone: string | null; email: string | null;
@@ -204,7 +210,6 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
     photos: ((c.photo_paths ?? []) as string[]).map(p => signed[p]).filter(Boolean),
   }))
   const chargesTotal = chargeRows.reduce((s, c) => s + c.amount, 0)
-  const pendingEquipment = equipmentRows.filter(e => !e.returnedAt).length
   const isContract = reservation.origin === 'walk_in'
 
   const nights = Math.ceil(
@@ -250,13 +255,45 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
               {rentalTitle(reservation.origin, reservation.status)}
               <span className="ml-2 font-mono text-base text-gray-500">{rentalFolio(reservation.origin, reservation.number)}</span>
             </h1>
-            {isContract && reservation.status === 'confirmed' && (
-              <p className="text-sm text-gray-500 mt-0.5">Toma las fotos de salida y entrega el vehículo para pasarlo a &quot;En uso&quot;.</p>
+            {reservation.status === 'confirmed' && (
+              <p className="text-sm text-gray-500 mt-0.5">
+                Se entrega desde <Link href="/dashboard/inspeccion-vehiculos" className="text-blue-600 hover:underline">Inspección de vehículos</Link>; al guardar la inspección de salida pasa a &quot;En uso&quot;.
+              </p>
             )}
           </div>
           <StatusBadge status={reservation.status} origin={reservation.origin} />
         </div>
       </div>
+
+      {/* Recepción: en fecha (aparece sola en Insp. de Veh.) o fuera de fecha (la oficina la habilita) */}
+      {reservation.status === 'active' && (() => {
+        const row = reservation as unknown as CloseRow
+        if (returnWindow(row, tenantTz) === 'on_date') {
+          return (
+            <div className="mb-4 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800">
+              Regreso en fecha: <Link href="/dashboard/inspeccion-vehiculos" className="font-medium underline">Inspección de vehículos</Link> para recibir el vehículo.
+            </div>
+          )
+        }
+        const canEnable = !isLimitedRole(profile.role)
+        return returnEnabledAt ? (
+          <div className="mb-4 rounded-xl border border-green-200 bg-green-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-sm text-green-800">
+              <span className="font-medium">{outOfDateReason(row)}</span> · recepción habilitada
+              {returnEnabler ? ` por ${returnEnabler}` : ''} el {new Date(returnEnabledAt).toLocaleString('es-DO', { timeZone: tenantTz, dateStyle: 'short', timeStyle: 'short' })} 
+              <strong> </strong> <Link href="/dashboard/inspeccion-vehiculos" className="font-medium underline">Inspección de vehículos</Link>.
+            </p>
+            {canEnable && <ReturnEnableButton reservationId={reservation.id} enabled />}
+          </div>
+        ) : (
+          <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-sm text-red-800">
+              <span className="font-medium">{outOfDateReason(row)}</span>: habilita la recepción.
+            </p>
+             {canEnable && <ReturnEnableButton reservationId={reservation.id} enabled={false} />}
+          </div>
+        )
+      })()}
 
       {/* Cambio de vehículo: terminado / en proceso */}
       {cambio === 'ok' && !openSwap && (
@@ -285,20 +322,8 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
           reservationId={reservation.id}
           currentStatus={reservation.status}
           origin={reservation.origin}
-          pendingEquipment={pendingEquipment}
           isAdmin={isAdmin}
-          hasCheckout={hasCheckout}
-          hasCheckin={hasCheckin}
         />
-        <Link
-          href={`/dashboard/reservas/${reservation.id}/inspecciones`}
-          className="inline-flex items-center gap-1.5 text-sm px-3 py-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 transition-colors"
-        >
-          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
-          </svg>
-          Inspecciones
-        </Link>
         {reservation.status === 'active' && !openSwap && (
           <Link
             href={`/dashboard/reservas/${reservation.id}/cambio-vehiculo`}
@@ -317,7 +342,7 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
             kindLabel={isContract ? 'renta' : 'reserva'}
           />
         )}
-        {(profile.role === 'admin' || profile.role === 'superadmin') && <AuditHistoryLink recordId={reservation.id} />}
+        {(isAdminRole(profile.role)) && <AuditHistoryLink recordId={reservation.id} />}
         <ContratoButton
           reservationId={reservation.id}
           defaultPrices={getReservationPrices(tenantRow?.settings)}
@@ -347,6 +372,7 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
               pets:              !!reservation.client_has_pets,
               deductible:        reservation.insurance_deductible != null ? Number(reservation.insurance_deductible) : null,
               exchange_rate:     Number(reservation.exchange_rate) > 0 ? Number(reservation.exchange_rate) : null,
+              contract_lang:     savedContractLang,
             }
           })()}
           client={client ? {
@@ -503,19 +529,45 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
         <div className="bg-white border border-gray-200 rounded-xl p-5">
           <div className="flex items-center justify-between border-b border-gray-100 pb-3 mb-3">
             <h2 className="text-sm font-medium text-gray-700">Vehículo</h2>
-            {vehicle && (
-              <Link href={`/dashboard/flota/${vehicle.id}/editar`} className="text-xs text-blue-600 hover:underline">
-                Ver en flota
-              </Link>
-            )}
+            <div className="flex items-center gap-3">
+              {vehicle && (
+                <Link href={`/dashboard/flota/${vehicle.id}/editar`} className="text-xs text-blue-600 hover:underline">
+                  Ver en flota
+                </Link>
+              )}
+              {/* Asignar / cambiar mientras no se entrega (después: "Cambiar vehículo" con inspecciones) */}
+              {vehicle && ['pending', 'confirmed'].includes(reservation.status) && (
+                <AssignVehicleButton reservationId={reservation.id} hasVehicle dailyRate={reservation.daily_rate != null ? Number(reservation.daily_rate) : null} />
+              )}
+            </div>
           </div>
           {vehicle ? (
             <div className="text-sm space-y-0.5">
               <p className="font-medium text-gray-900">{vehicle.brand} {vehicle.model} {vehicle.year}</p>
               <p className="font-mono text-gray-500">{vehicle.plates}</p>
               <p className="text-gray-400 text-xs">{vehicle.color}</p>
+              {/* Documentos para enviar al cliente */}
+              <div className="pt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                <span className="text-gray-500">Documentos:</span>
+                {(['registration', 'insurance'] as const).map(t => {
+                  const files = vehicleDocs.filter(d => d.doc_type === t && d.url)
+                  return files.length === 0
+                    ? <span key={t} className="text-amber-700">{VEHICLE_DOC_LABELS[t]}: falta</span>
+                    : files.map((d, i) => (
+                        <a key={d.id} href={d.url!} target="_blank" rel="noopener noreferrer" className="text-blue-600 hover:underline">
+                          {VEHICLE_DOC_LABELS[t]}{files.length > 1 ? ` ${i + 1}` : ''}
+                        </a>
+                      ))
+                })}
+                <Link href={`/dashboard/flota/${vehicle.id}/editar`} className="text-gray-400 hover:text-gray-600">Compartir…</Link>
+              </div>
             </div>
-          ) : <p className="text-sm text-gray-400">—</p>}
+          ) : ['pending', 'confirmed'].includes(reservation.status) ? (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-sm text-amber-700">Sin vehículo asignado. Asígnalo ahora o el auxiliar lo elige al entregar.</p>
+              <AssignVehicleButton reservationId={reservation.id} hasVehicle={false} dailyRate={reservation.daily_rate != null ? Number(reservation.daily_rate) : null} />
+            </div>
+          ) : <p className="text-sm text-gray-400">Sin vehículo asignado</p>}
         </div>
 
         {/* Equipo entregado y cargos adicionales */}

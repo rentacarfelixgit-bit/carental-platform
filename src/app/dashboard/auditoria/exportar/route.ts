@@ -6,6 +6,7 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { AUDIT_ACTIONS, tableLabel, fieldLabel, formatValue, type AuditEvent } from '@/lib/audit'
 import { parseAuditFilters, auditQuery } from '../query'
+import { isAdminRole } from '@/lib/roles'
 
 const BATCH = 1000
 const MAX_ROWS = 20000
@@ -20,7 +21,7 @@ export async function GET(request: NextRequest) {
   const { data: { user } } = await supabase.auth.getUser()
   if (!user) return NextResponse.redirect(new URL('/login', request.url))
   const { data: profile } = await supabase.from('users').select('tenant_id, role').eq('id', user.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin')) {
+  if (!profile || (!isAdminRole(profile.role))) {
     return new NextResponse('No autorizado', { status: 403 })
   }
   const { data: tenant } = await supabase.from('tenants').select('timezone').eq('id', profile.tenant_id).single()

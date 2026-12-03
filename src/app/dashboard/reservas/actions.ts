@@ -11,11 +11,12 @@ import { z } from 'zod'
 import { rentalFolio } from '@/lib/rentalLabels'
 import { parseCalendarReturn, calendarHref } from '@/lib/calendarReturn'
 import { randomUUID } from 'crypto'
-import { parseBreakdown, computeBreakdown, selectionFromBreakdown, catalogFromBreakdown, rentalDaysBetween, insuranceColumns } from '@/lib/reservationPrices'
+import { parseBreakdown, computeBreakdown, selectionFromBreakdown, catalogFromBreakdown, rentalDaysBetween, insuranceColumns, resolveBreakdown, BREAKDOWN_SELECT, CARD_INSURANCES, type CardInsurance } from '@/lib/reservationPrices'
 import { applyCloseAdjustment, totalForDays, previewClose, type CloseRow } from '@/lib/rentalClose'
 
 const EARLY_CLOSE_ERROR = 'El vehículo regresó antes de lo pactado. Ciérrala con la inspección de entrada completa para elegir cómo cobrar (lo pactado, solo los días usados o con penalización).'
 import { isOpenEnded } from '@/lib/openEnded'
+import { isAdminRole } from '@/lib/roles'
 
 export type ReservationFormState = {
   error?: string
@@ -30,7 +31,8 @@ const ReservationSchema = z.object({
   origin:       z.enum(['reservation', 'walk_in']).optional().default('reservation'),
   // Vacío = cliente nuevo: se crea con los datos escritos en el formulario
   client_id:    z.string().uuid('Cliente inválido').optional().or(z.literal('')),
-  vehicle_id:   z.string().uuid('Selecciona un vehículo'),
+  // Opcional: el vehículo se puede asignar después (agente) o al entregar (auxiliar)
+  vehicle_id:   z.string().uuid('Vehículo inválido').optional().or(z.literal('')),
   start_date:   z.string().min(1, 'La fecha de inicio es requerida'),
   end_date:     z.string().min(1, 'La fecha de fin es requerida'),
   notes:        z.string().optional(),
@@ -121,6 +123,90 @@ export async function searchClients(query: string) {
   return data ?? []
 }
 
+// ── Última renta del cliente (para "cargar la última reserva") ─────────────────
+// Al elegir un cliente que ya rentó antes, el formulario ofrece repetir su última renta:
+// mismo vehículo, misma duración (con fechas nuevas), mismos seguros, extras, impuestos,
+// "Otros", drop off, declinación / seguro de tarjeta, forma de pago e idioma del contrato.
+
+export interface LastRental {
+  id: string
+  folio: string
+  kind: 'reserva' | 'contrato'
+  startDate: string
+  openEnded: boolean
+  /** Duración en días (períodos de 24 h) */
+  days: number
+  vehicle: { id: string; brand: string; model: string; year: number; color: string; plates: string; daily_rate: number | null } | null
+  dailyRate: number | null
+  checked: Record<string, boolean>
+  prices: Record<string, number>
+  otros: { label: string; price: number; checked: boolean } | null
+  dropoffs: { location: string; label: string; price: number }[]
+  waiveAll: boolean
+  cardInsurance: CardInsurance | null
+  paymentMethod: string | null
+  cashCurrency: string | null
+  cardCurrency: string | null
+  contractLang: 'es' | 'en'
+  /** Conceptos contratados (para mostrarlos en el aviso) */
+  items: string[]
+}
+
+export async function getLastRentalForClient(clientId: string): Promise<LastRental | null> {
+  const ctx = await getContext()
+  if (!ctx || !/^[0-9a-f-]{36}$/i.test(clientId)) return null
+
+  // La más reciente que no se canceló
+  const { data: r } = await ctx.supabase
+    .from('reservations')
+    .select(`id, number, origin, start_date, end_date, total_amount, daily_rate, payment_method,
+      cash_payment_currency, card_payment_currency, ${BREAKDOWN_SELECT},
+      vehicles ( id, brand, model, year, color, plates, daily_rate )`)
+    .eq('tenant_id', ctx.tenantId)
+    .eq('client_id', clientId)
+    .neq('status', 'cancelled')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (!r) return null
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const row = r as any
+
+  // Idioma (consulta aparte por si la columna no existe)
+  const { data: langRow } = await ctx.supabase.from('reservations').select('contract_lang').eq('id', row.id).maybeSingle()
+
+  const openEnded = isOpenEnded(row.end_date)
+  const { breakdown } = resolveBreakdown(row)
+  const sel = selectionFromBreakdown(breakdown)
+  const v = Array.isArray(row.vehicles) ? row.vehicles[0] : row.vehicles
+  const items = breakdown.lines.filter(l => l.checked && l.group !== 'dropoff').map(l => l.label)
+  if (breakdown.waive_all) items.unshift('Declinó todos los seguros')
+  if (breakdown.card_insurance) items.unshift(`Seguro de tarjeta ${CARD_INSURANCES[breakdown.card_insurance]}`)
+  for (const d of sel.dropoffs ?? []) items.push(`Drop off: ${d.label}`)
+
+  return {
+    id: row.id,
+    folio: rentalFolio(row.origin, row.number),
+    kind: row.origin === 'walk_in' ? 'contrato' : 'reserva',
+    startDate: row.start_date,
+    openEnded,
+    days: openEnded ? 1 : Math.max(1, rentalDaysBetween(row.start_date, row.end_date)),
+    vehicle: v ? { ...v, daily_rate: v.daily_rate != null ? Number(v.daily_rate) : null } : null,
+    dailyRate: row.daily_rate != null ? Number(row.daily_rate) : (breakdown.daily_rate || null),
+    checked: sel.checked,
+    prices: sel.prices,
+    otros: sel.otros ?? null,
+    dropoffs: sel.dropoffs ?? [],
+    waiveAll: sel.waiveAll ?? false,
+    cardInsurance: sel.cardInsurance ?? null,
+    paymentMethod: row.payment_method ?? null,
+    cashCurrency: row.cash_payment_currency ?? null,
+    cardCurrency: row.card_payment_currency ?? null,
+    contractLang: (langRow as { contract_lang?: string } | null)?.contract_lang === 'en' ? 'en' : 'es',
+    items,
+  }
+}
+
 // ── Vehículos disponibles para un rango de fechas ────────────────────────────
 
 export async function getAvailableVehicles(startDate: string, endDate: string) {
@@ -147,7 +233,7 @@ export async function getAvailableVehicles(startDate: string, endDate: string) {
   const excludeIds = [
     ...(blockedIds ?? []).map(r => r.vehicle_id),
     ...(swapTargets ?? []).map(r => r.to_vehicle_id),
-  ]
+  ].filter((v): v is string => !!v) // rentas sin vehículo asignado no bloquean ninguno
 
   let query = ctx.supabase
     .from('vehicles')
@@ -364,7 +450,14 @@ export async function createReservation(
 
   // Validar que end_date > start_date
   if (new Date(end_date) <= new Date(start_date)) {
-    return { fieldErrors: { end_date: ['La fecha de fin debe ser posterior a la de inicio'] } }
+    return { fieldErrors: { end_date: ['La fecha de retorno debe ser posterior a la de salida.'] } }
+  }
+
+  // Vehículo opcional: si no se elige, la renta se abre sin vehículo y se asigna después.
+  // La tarifa por día sí es obligatoria (con vehículo viene de su ficha; sin vehículo se escribe).
+  const vehicleId = vehicle_id || null
+  if (!(toPrice(daily_rate) ?? 0)) {
+    return { fieldErrors: { daily_rate: ['Escribe la tarifa por día'] } }
   }
 
   const isNewClient = !selectedClientId
@@ -398,14 +491,16 @@ export async function createReservation(
 
   // Verificar disponibilidad del vehículo y del cliente en paralelo
   const [{ count: vehicleCount }, { count: clientCount }] = await Promise.all([
-    ctx.supabase
-      .from('reservations')
-      .select('id', { count: 'exact', head: true })
-      .eq('tenant_id', ctx.tenantId)
-      .eq('vehicle_id', vehicle_id)
-      .not('status', 'in', '("cancelled","completed")')
-      .lt('start_date', end_date)
-      .gt('end_date', start_date),
+    !vehicleId
+      ? Promise.resolve({ count: 0 })
+      : ctx.supabase
+          .from('reservations')
+          .select('id', { count: 'exact', head: true })
+          .eq('tenant_id', ctx.tenantId)
+          .eq('vehicle_id', vehicleId)
+          .not('status', 'in', '("cancelled","completed")')
+          .lt('start_date', end_date)
+          .gt('end_date', start_date),
     // Un cliente nuevo no puede tener reservas encimadas
     isNewClient
       ? Promise.resolve({ count: 0 })
@@ -443,7 +538,7 @@ export async function createReservation(
   const insertPayload: Record<string, unknown> = {
       tenant_id:    ctx.tenantId,
       client_id,
-      vehicle_id,
+      vehicle_id:   vehicleId,
       origin,
       // El contrato de mostrador no necesita confirmación: el cliente ya está ahí.
       // Nace en "confirmed" (contrato abierto) y pasa a "active" con la inspección de salida.
@@ -495,7 +590,16 @@ export async function createReservation(
         await createAdminClient(ctx.user.id).from('clients').delete().eq('id', client_id).eq('tenant_id', ctx.tenantId)
       } catch { /* si falla la limpieza, el cliente queda creado y se puede reutilizar */ }
     }
+    if (error && /vehicle_id/.test(error.message) && /null/i.test(error.message))
+      return { error: 'Para abrir sin vehículo falta correr supabase_vehiculo_opcional_nov2026.sql en Supabase. Mientras tanto, elige un vehículo.' }
     return { error: error?.message ?? 'Error al crear la reserva' }
+  }
+
+  // Idioma del contrato impreso. Paso aparte: si aún no se corrió
+  // supabase_idioma_contrato_nov2026.sql la reserva se crea igual (queda en español).
+  if (formData.get('contract_lang') === 'en') {
+    await ctx.supabase.from('reservations').update({ contract_lang: 'en' })
+      .eq('id', reservation.id).eq('tenant_id', ctx.tenantId)
   }
 
   // Insertar extras si los hay
@@ -519,12 +623,14 @@ export async function createReservation(
   }
 
   // Marcar el vehículo como reservado — solo si no tiene estado fijado manualmente por admin
-  await ctx.supabase
-    .from('vehicles')
-    .update({ status: 'reserved', updated_at: new Date().toISOString() })
-    .eq('id', vehicle_id)
-    .eq('tenant_id', ctx.tenantId)
-    .eq('status_locked', false)
+  if (vehicleId) {
+    await ctx.supabase
+      .from('vehicles')
+      .update({ status: 'reserved', updated_at: new Date().toISOString() })
+      .eq('id', vehicleId)
+      .eq('tenant_id', ctx.tenantId)
+      .eq('status_locked', false)
+  }
 
   revalidatePath('/dashboard/reservas')
   revalidatePath('/dashboard/contratos')
@@ -589,7 +695,7 @@ export async function changeReservationStatus(reservationId: string, newStatus: 
   }
 
   // Confirmar requiere ser admin
-  if (newStatus === 'confirmed' && ctx.role !== 'admin') {
+  if (newStatus === 'confirmed' && !isAdminRole(ctx.role)) {
     return { error: 'Solo los administradores pueden confirmar reservas' }
   }
 
@@ -778,7 +884,9 @@ async function loadRentalForReturnChange(ctx: Ctx, reservationId: string) {
 }
 
 /** Busca otra renta o bloqueo del mismo vehículo que choque con el nuevo periodo */
-async function findReturnDateConflict(ctx: Ctx, r: { id: string; vehicle_id: string; start_date: string }, newEnd: string) {
+async function findReturnDateConflict(ctx: Ctx, r: { id: string; vehicle_id: string | null; start_date: string }, newEnd: string) {
+  // Sin vehículo asignado no hay con qué chocar (al asignarlo se valida la disponibilidad)
+  if (!r.vehicle_id) return null
   const [{ data: overlap }, { data: blocks }] = await Promise.all([
     ctx.supabase
       .from('reservations')

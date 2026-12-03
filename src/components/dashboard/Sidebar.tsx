@@ -5,6 +5,7 @@ import Image from 'next/image'
 import { usePathname } from 'next/navigation'
 import { useState } from 'react'
 import { logout } from '@/app/dashboard/actions'
+import { canAccessPath, canHandleVehicles, roleLabel, isAdminRole } from '@/lib/roles'
 
 interface NavItem {
   label: string
@@ -38,6 +39,21 @@ const navItems: NavItem[] = [
     icon: (
       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
         <path strokeLinecap="round" strokeLinejoin="round" d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5" />
+      </svg>
+    ),
+  },
+  {
+    label: 'Insp. de Veh.',
+    href: '/dashboard/inspeccion-vehiculos',
+    icon: (
+      // Auto de costado (distinto al camión de Flotilla)
+      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M5.25 16.5H3.75a.75.75 0 01-.75-.75v-2.6c0-.5.3-.95.76-1.15L5.4 11.3l1.85-3.35A1.5 1.5 0 018.56 7.2h6.32c.48 0 .93.23 1.21.62l2.66 3.68 1.94.62c.47.15.79.59.79 1.08v2.55a.75.75 0 01-.75.75h-1.48" />
+        <path d="M9 16.5h6" />
+        <path d="M5.4 11.3h13.25" />
+        <path d="M12 7.2v4.1" />
+        <circle cx="7.1" cy="16.6" r="1.85" />
+        <circle cx="16.9" cy="16.6" r="1.85" />
       </svg>
     ),
   },
@@ -136,7 +152,7 @@ interface SidebarProps {
 }
 
 export default function Sidebar({ userEmail, userName, userRole }: SidebarProps) {
-  const isAdmin = userRole === 'admin' || userRole === 'superadmin'
+  const isAdmin = isAdminRole(userRole)
   const pathname = usePathname()
   const [mobileOpen, setMobileOpen] = useState(false)
 
@@ -149,7 +165,11 @@ export default function Sidebar({ userEmail, userName, userRole }: SidebarProps)
 
   const NavLinks = () => (
     <nav className="flex-1 px-3 py-4 space-y-0.5 overflow-y-auto">
-      {navItems.filter(item => !item.adminOnly || isAdmin).map((item) => {
+      {navItems.filter(item =>
+        (!item.adminOnly || isAdmin) &&
+        canAccessPath(userRole, item.href) &&
+        (item.href !== '/dashboard/inspeccion-vehiculos' || canHandleVehicles(userRole)),
+      ).map((item) => {
         const isActive =
           pathname === item.href ||
           (item.href !== '/dashboard' && item.href !== '/dashboard/reservas' && pathname.startsWith(item.href)) ||
@@ -183,7 +203,7 @@ export default function Sidebar({ userEmail, userName, userRole }: SidebarProps)
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-sm font-medium text-white truncate">{userName}</p>
-          <p className="text-xs text-white/50 truncate">{userEmail}</p>
+          <p className="text-xs text-white/50 truncate">{roleLabel(userRole)} · {userEmail}</p>
         </div>
       </div>
       <form action={logout}>

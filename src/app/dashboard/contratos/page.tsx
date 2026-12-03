@@ -184,11 +184,13 @@ export default async function ContratosPage({ searchParams }: Props) {
                       <td className="px-4 py-3">
                         <p className="font-medium text-gray-900">{client?.full_name ?? '—'}</p>
                         <p className="text-xs text-gray-400">{client?.id_number}</p>
-                        <p className="sm:hidden text-xs text-gray-500 mt-0.5">{vehicle?.brand} {vehicle?.model} · <span className="font-mono">{vehicle?.plates}</span></p>
+                        <p className="sm:hidden text-xs text-gray-500 mt-0.5">{vehicle ? <>{vehicle.brand} {vehicle.model} · <span className="font-mono">{vehicle.plates}</span></> : <span className="text-amber-600">Sin vehículo</span>}</p>
                       </td>
                       <td className="px-4 py-3 hidden sm:table-cell">
-                        <p className="text-gray-700">{vehicle?.brand} {vehicle?.model}</p>
-                        <p className="text-xs font-mono text-gray-400">{vehicle?.plates}</p>
+                        {vehicle ? <>
+                          <p className="text-gray-700">{vehicle.brand} {vehicle.model}</p>
+                          <p className="text-xs font-mono text-gray-400">{vehicle.plates}</p>
+                        </> : <p className="text-xs text-amber-600">Sin vehículo</p>}
                       </td>
                       <td className="px-4 py-3 hidden md:table-cell text-xs text-gray-600">
                         <p>{new Date(c.start_date).toLocaleDateString('es-MX')} →</p>

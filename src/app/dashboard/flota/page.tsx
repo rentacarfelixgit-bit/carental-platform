@@ -9,6 +9,7 @@ import MaintenanceLink from './MaintenanceLink'
 import VehicleStatusSelect from './VehicleStatusSelect'
 import ImportarFlota from './ImportarFlota'
 import ExportarFlota from './ExportarFlota'
+import { isAdminRole } from '@/lib/roles'
 
 const PAGE_SIZE = 20
 
@@ -86,7 +87,7 @@ export default async function FlotaPage({ searchParams }: Props) {
 
   if (!profile?.tenant_id) redirect('/login')
 
-  const isAdmin = profile.role === 'admin' || profile.role === 'superadmin'
+  const isAdmin = isAdminRole(profile.role)
 
   // Construir query con filtros + paginación
   let query = supabase

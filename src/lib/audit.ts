@@ -7,6 +7,7 @@ import { EQUIPMENT_TYPES, EQUIPMENT_STATUS, EQUIPMENT_CONDITION } from './equipm
 import { EVENT_TYPES } from './calendarEvents'
 import { ANGLE_LABELS } from './photoAngles'
 import { fmtUSD } from './currency'
+import { ROLE_INFO } from './roles'
 
 export type AuditAction = 'create' | 'update' | 'delete' | 'status'
 
@@ -132,7 +133,7 @@ const MONEY_FIELDS = new Set([
   'insurance_tw_price', 'insurance_at_price',
 ])
 const DATE_FIELDS = /(_date|_at|_expiry)$/
-const ROLE_LABELS: Record<string, string> = { superadmin: 'Superadmin', admin: 'Admin', operator: 'Operador' }
+const ROLE_LABELS: Record<string, string> = Object.fromEntries(Object.entries(ROLE_INFO).map(([k, v]) => [k, v.label]))
 const VEHICLE_STATUS: Record<string, string> = {
   available: 'Disponible', reserved: 'Reservado', in_use: 'En uso', maintenance: 'Mantenimiento', retained: 'Retenido',
 }

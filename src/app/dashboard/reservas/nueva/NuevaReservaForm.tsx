@@ -4,7 +4,7 @@
 
 import { useState, useTransition, useActionState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createClient as createBrowserClient } from '@/lib/supabase/client'
-import { createReservation, getAvailableVehicles, searchClients } from '../actions'
+import { createReservation, getAvailableVehicles, searchClients, getLastRentalForClient, type LastRental } from '../actions'
 import BlacklistWarning from '@/components/dashboard/BlacklistWarning'
 import Link from 'next/link'
 import { calendarHref, type CalendarReturn } from '@/lib/calendarReturn'
@@ -98,6 +98,12 @@ function blockNonNumericKeys(e: React.KeyboardEvent<HTMLInputElement>) {
   if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault()
 }
 
+/** Fecha para <input type="datetime-local"> en la hora local del navegador */
+function toLocalInput(d: Date) {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 const PHONE_MIN = 7
 const PHONE_MAX = 15
 
@@ -121,6 +127,10 @@ export default function NuevaReservaForm({
   const sectionHref  = calendarReturn ? calendarHref(calendarReturn) : isContract ? '/dashboard/contratos' : '/dashboard/reservas'
   const sectionLabel = calendarReturn ? 'Calendario' : isContract ? 'Contratos' : 'Reservas'
   const [state, action, pending] = useActionState(createReservation, {})
+  // Los errores de fecha que manda el servidor se ocultan en cuanto se cambia una fecha
+  // (vuelven a aparecer solo si al guardar de nuevo siguen mal)
+  const [dateErrorsDismissedFor, setDateErrorsDismissedFor] = useState<object | null>(null)
+  const showServerDateErrors = dateErrorsDismissedFor !== state
 
   // ── Clientes ──────────────────────────────────────────────────────────────
   const [clientSearch, setClientSearch]       = useState('')
@@ -198,12 +208,24 @@ export default function NuevaReservaForm({
     return () => document.removeEventListener('mousedown', handler)
   }, [])
 
+  // ── Última renta del cliente: se ofrece cargarla ─────────────────────────
+  const [lastRental, setLastRental] = useState<LastRental | null>(null)
+  const [lastRentalPrompt, setLastRentalPrompt] = useState(false)
+  const [lastRentalNote, setLastRentalNote] = useState('')
+  const [, startLastRental] = useTransition()
+
   function selectClient(c: Client) {
     setSelectedClient(c)
     setClientSearch(c.full_name)
     setShowDropdown(false)
     fillClientFields(c)
     setBlacklistStatus(null)
+    setLastRental(null); setLastRentalPrompt(false); setLastRentalNote('')
+    startLastRental(async () => {
+      const lr = await getLastRentalForClient(c.id)
+      setLastRental(lr)
+      setLastRentalPrompt(!!lr)
+    })
     setCheckingBlacklist(async () => {
       const supabase = createBrowserClient()
       const { data } = await supabase
@@ -217,6 +239,7 @@ export default function NuevaReservaForm({
   }
 
   function clearClient() {
+    setLastRental(null); setLastRentalPrompt(false); setLastRentalNote('')
     setSelectedClient(null); setClientSearch('')
     setBlacklistStatus(null); fillClientFields(null)
     searchRef.current?.focus()
@@ -229,6 +252,7 @@ export default function NuevaReservaForm({
   const openEnded = isOpenEnded(endDate)
   const [lastEndDate, setLastEndDate] = useState('')
   function toggleOpenEnded(on: boolean) {
+    setDateErrorsDismissedFor(state)
     if (on) { setLastEndDate(isOpenEnded(endDate) ? '' : endDate); handleDateChange('', OPEN_END_LOCAL) }
     else {
       setEndDate(lastEndDate)
@@ -257,7 +281,8 @@ export default function NuevaReservaForm({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  function handleDateChange(newStart: string, newEnd: string) {
+  function handleDateChange(newStart: string, newEnd: string, preferVehicleId?: string) {
+    setDateErrorsDismissedFor(state)
     if (newStart) setStartDate(newStart)
     if (newEnd)   setEndDate(newEnd)
     const s = newStart || startDate
@@ -266,9 +291,22 @@ export default function NuevaReservaForm({
     setLoadingVehicles(async () => {
       const list = (await getAvailableVehicles(s, e)) as Vehicle[]
       setAvailableVehicles(list)
-      setSelectedVehicle(null); setDailyRate('')
+      if (preferVehicleId) {
+        // Última renta: se elige su vehículo si está libre en las nuevas fechas (la tarifa no se toca)
+        const v = list.find(x => x.id === preferVehicleId) ?? null
+        setSelectedVehicle(v)
+        if (!v) setLastRentalNote(n => `${n} El vehículo de esa renta no está libre en las nuevas fechas: elige otro o déjalo sin vehículo.`)
+        return
+      }
+      // Si el vehículo elegido ya no está disponible en las nuevas fechas, se quita (la tarifa escrita se conserva)
+      setSelectedVehicle(prev => (prev && list.some(v => v.id === prev.id) ? prev : null))
     })
   }
+
+  // Revisión al momento: el regreso debe ser después de la salida (sin fecha de retorno no aplica)
+  const dateRangeError = !openEnded && startDate && endDate && new Date(endDate) <= new Date(startDate)
+    ? 'La fecha de retorno debe ser posterior a la de salida.'
+    : ''
 
   const rentalDays = useMemo(() => {
     if (startDate && isOpenEnded(endDate)) return 1   // estimado: se cobra por días reales al cerrar
@@ -292,6 +330,8 @@ export default function NuevaReservaForm({
   const [otrosPrice,    setOtrosPrice]    = useState('')
   // Declinar todos / seguro de tarjeta / drop off
   const [waiveAll, setWaiveAll] = useState(false)
+  // Idioma en que se imprimirá el contrato (se puede cambiar después en "Preparar contrato")
+  const [contractLang, setContractLang] = useState<'es' | 'en'>('es')
   const [cardIns,  setCardIns]  = useState<CardInsurance | null>(null)
   const [dropoffLines, setDropoffLines] = useState<DropoffDraft[]>([])
   const locked = (key: string) => insuranceLocked(key, waiveAll, cardIns)
@@ -312,6 +352,41 @@ export default function NuevaReservaForm({
     : payEfectivo ? 'cash'
     : payTarjeta  ? 'card'
     : ''
+
+  // ── Cargar la última renta del cliente ───────────────────────────────────
+  // Mismo vehículo, misma duración desde la salida de ahora (o la fecha ya escrita), mismos
+  // seguros / extras / impuestos / otros / drop off, declinación, seguro de tarjeta, pago e idioma.
+  function applyLastRental(lr: LastRental) {
+    const start = startDate || toLocalInput(new Date())
+    const end = lr.openEnded ? OPEN_END_LOCAL : toLocalInput(new Date(new Date(start).getTime() + lr.days * 86_400_000))
+    setLastRentalNote(`Se cargaron los datos de ${lr.kind === 'contrato' ? 'el contrato' : 'la reserva'} ${lr.folio}${lr.openEnded ? ' (sin fecha de retorno)' : ` (${lr.days} día${lr.days !== 1 ? 's' : ''}, con fechas nuevas)`}. Revisa antes de guardar.`)
+    handleDateChange(start, end, lr.vehicle?.id)
+    if (lr.dailyRate) setDailyRate(String(lr.dailyRate))
+
+    const pick = (items: PriceItem[]) => Object.fromEntries(items.filter(i => lr.checked[i.key]).map(i => [i.key, true]))
+    setInsChecked(pick(INSURANCES))
+    setExtrasChecked(pick(EXTRAS_FIXED))
+    setTaxesChecked(pick(TAXES_FIXED))
+    setPrices(prev => {
+      const next = { ...prev }
+      for (const i of catalog.all) if (lr.prices[i.key] != null && lr.checked[i.key]) next[i.key] = String(lr.prices[i.key])
+      return next
+    })
+    setOtrosLabel(lr.otros?.label ?? ''); setOtrosPrice(lr.otros?.price ? String(lr.otros.price) : ''); setOtrosChecked(!!lr.otros?.checked)
+    setWaiveAll(lr.waiveAll)
+    setCardIns(lr.cardInsurance)
+    setDropoffLines(lr.dropoffs.map((d, i) => ({
+      id: `last${i}`, location: d.location,
+      label: d.location === 'otros' ? d.label.replace(/^Otros:\s*/, '').replace(/^Otros$/, '') : d.label,
+      price: d.price ? String(d.price) : '',
+    })))
+    setPayEfectivo(lr.paymentMethod === 'cash' || lr.paymentMethod === 'mixed')
+    setPayTarjeta(lr.paymentMethod === 'card' || lr.paymentMethod === 'mixed')
+    if (lr.cashCurrency) setCashCur(lr.cashCurrency)
+    if (lr.cardCurrency) setCardCur(lr.cardCurrency)
+    setContractLang(lr.contractLang)
+    setLastRentalPrompt(false)
+  }
 
   // ── Cálculo resumen ───────────────────────────────────────────────────────
   // Mismo cálculo que "Preparar contrato" y el servidor (@/lib/reservationPrices → computeBreakdown).
@@ -408,6 +483,7 @@ export default function NuevaReservaForm({
         <input type="hidden" name="payment_method" value={paymentMethod} />
         <input type="hidden" name="daily_rate"     value={dailyRate} />
         <input type="hidden" name="price_breakdown" value={rentalDays > 0 ? JSON.stringify(breakdown) : ''} />
+        <input type="hidden" name="contract_lang" value={contractLang} />
         {/* Abonos: solo se mandan si su método de pago está activado */}
         <input type="hidden" name="cash_payment" value={payEfectivo ? abonoEfectivo : ''} />
         <input type="hidden" name="card_payment" value={payTarjeta ? abonoTarjeta : ''} />
@@ -512,6 +588,37 @@ export default function NuevaReservaForm({
                   <p className="mt-1 text-xs text-red-600">{state.fieldErrors.client_id[0]}</p>
                 )}
               </div>
+
+              {/* ¿Cargar la última renta del cliente? */}
+              {lastRental && lastRentalPrompt && !isBlacklisted && (
+                <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-3" role="region" aria-label="Última renta del cliente">
+                  <div>
+                    <p className="text-sm font-semibold text-gray-900">
+                      Este cliente ya rentó antes. ¿Cargar {lastRental.kind === 'contrato' ? 'su último contrato' : 'su última reserva'} ({lastRental.folio})?
+                    </p>
+                    <ul className="mt-1.5 text-xs text-gray-700 space-y-0.5">
+                      <li><span className="text-gray-500">Vehículo:</span> {lastRental.vehicle ? `${lastRental.vehicle.brand} ${lastRental.vehicle.model} ${lastRental.vehicle.year} · ${lastRental.vehicle.plates}` : 'sin vehículo'}</li>
+                      <li><span className="text-gray-500">Duración:</span> {lastRental.openEnded ? 'sin fecha de retorno' : `${lastRental.days} día${lastRental.days !== 1 ? 's' : ''}`} · se toma desde la salida de ahora, con fechas nuevas</li>
+                      {lastRental.dailyRate ? <li><span className="text-gray-500">Tarifa:</span> {fmtUSD(lastRental.dailyRate)}/día</li> : null}
+                      {lastRental.items.length > 0 && <li><span className="text-gray-500">Contratado:</span> {lastRental.items.join(', ')}</li>}
+                      {lastRental.paymentMethod && <li><span className="text-gray-500">Pago:</span> {lastRental.paymentMethod === 'cash' ? 'Efectivo' : lastRental.paymentMethod === 'card' ? 'Tarjeta' : 'Efectivo y tarjeta'}</li>}
+                    </ul>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => applyLastRental(lastRental)} disabled={pending}
+                      className="text-sm font-medium px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50">
+                      Sí, cargar sus datos
+                    </button>
+                    <button type="button" onClick={() => setLastRentalPrompt(false)} disabled={pending}
+                      className="text-sm px-4 py-2 rounded-lg border border-gray-300 bg-white text-gray-700 hover:bg-gray-50">
+                      No, empezar en blanco
+                    </button>
+                  </div>
+                </div>
+              )}
+              {lastRentalNote && !lastRentalPrompt && (
+                <p className="mb-4 text-xs text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-3 py-2">{lastRentalNote.trim()}</p>
+              )}
 
               {/* Grid 2 columnas: campos del cliente */}
               <div className="grid grid-cols-1 @xl:grid-cols-2 gap-x-6 gap-y-3">
@@ -620,13 +727,13 @@ export default function NuevaReservaForm({
                   <>
                     <div>
                       <label className="block text-xs font-medium text-gray-600 mb-1">
-                        Ficha del Vehículo <span className="text-red-500">*</span>
+                        Ficha del Vehículo <span className="text-gray-400 font-normal">(opcional)</span>
                         {availableVehicles && (
                           <span className="text-gray-400 font-normal ml-1">({availableVehicles.length} disponible{availableVehicles.length !== 1 ? 's' : ''})</span>
                         )}
                       </label>
                       {availableVehicles?.length === 0 ? (
-                        <p className="text-sm text-orange-600 py-2">No hay vehículos disponibles para esas fechas.</p>
+                        <p className="text-sm text-orange-600 py-2">No hay vehículos disponibles para esas fechas. Puedes {isContract ? 'abrir el contrato' : 'crear la reserva'} sin vehículo y asignarlo después.</p>
                       ) : (
                         <VehiclePicker
                           vehicles={availableVehicles ?? []}
@@ -634,7 +741,8 @@ export default function NuevaReservaForm({
                           disabled={pending}
                           onChange={v => {
                             setSelectedVehicle(v)
-                            setDailyRate(v?.daily_rate ? String(v.daily_rate) : '')
+                            // La tarifa del vehículo se propone; si se quita el vehículo, la tarifa escrita se conserva
+                            if (v?.daily_rate) setDailyRate(String(v.daily_rate))
                           }}
                         />
                       )}
@@ -646,6 +754,11 @@ export default function NuevaReservaForm({
                       <label className="block text-xs font-medium text-gray-600 mb-1">Placa</label>
                       <div className={roInputCls}>{selectedVehicle?.plates || '—'}</div>
                     </div>
+                    {!selectedVehicle && (
+                      <p className="text-xs text-gray-500 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+                        Sin vehículo: se puede asignar después desde {isContract ? 'el contrato abierto' : 'la reserva'}, o el auxiliar lo elige al entregar.
+                      </p>
+                    )}
                   </>
                 )}
               </div>
@@ -657,7 +770,7 @@ export default function NuevaReservaForm({
                   <label className="block text-xs font-medium text-gray-600 mb-1">Fecha de Salida <span className="text-red-500">*</span></label>
                   <input type="datetime-local" name="start_date" value={startDate}
                     onChange={e => handleDateChange(e.target.value, '')} disabled={pending} className={inputCls} />
-                  {state.fieldErrors?.start_date && <p className="mt-1 text-xs text-red-600">{state.fieldErrors.start_date[0]}</p>}
+                  {showServerDateErrors && state.fieldErrors?.start_date && <p className="mt-1 text-xs text-red-600">{state.fieldErrors.start_date[0]}</p>}
                 </div>
                 <div>
                   <div className="flex items-center justify-between gap-2 mb-1">
@@ -681,17 +794,20 @@ export default function NuevaReservaForm({
                     <input type="datetime-local" name="end_date" value={endDate}
                       onChange={e => handleDateChange('', e.target.value)} disabled={pending} className={inputCls} />
                   )}
-                  {state.fieldErrors?.end_date && <p className="mt-1 text-xs text-red-600">{state.fieldErrors.end_date[0]}</p>}
+                  {dateRangeError
+                    ? <p className="mt-1 text-xs text-red-600">{dateRangeError}</p>
+                    : showServerDateErrors && state.fieldErrors?.end_date && <p className="mt-1 text-xs text-red-600">{state.fieldErrors.end_date[0]}</p>}
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Tarifa por Día</label>
+                    <label className="block text-xs font-medium text-gray-600 mb-1">Tarifa por Día <span className="text-red-500">*</span></label>
                     <div className="flex items-center gap-1">
                       <span className="text-xs text-gray-500">US$</span>
                       <input type="number" min="0" step="0.01" inputMode="decimal" onKeyDown={blockNonNumericKeys} value={dailyRate}
                         onChange={e => setDailyRate(e.target.value)} disabled={pending}
                         placeholder="0.00" className={inputCls} />
                     </div>
+                    {state.fieldErrors?.daily_rate && <p className="mt-1 text-xs text-red-600">{state.fieldErrors.daily_rate[0]}</p>}
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-gray-600 mb-1">Cantidad de Días</label>
@@ -756,7 +872,7 @@ export default function NuevaReservaForm({
               </Link>
               <button
                 type="submit"
-                disabled={pending || isBlacklisted || (!selectedClient && !cName.trim()) || (cPhone.length > 0 && cPhone.length < PHONE_MIN) || !availableVehicles || availableVehicles.length === 0}
+                disabled={pending || isBlacklisted || (!selectedClient && !cName.trim()) || (cPhone.length > 0 && cPhone.length < PHONE_MIN) || !(parseFloat(dailyRate) > 0) || !!dateRangeError}
                 className="flex-1 flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium py-2.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {pending ? (
@@ -774,6 +890,21 @@ export default function NuevaReservaForm({
 
           {/* ═══ SIDEBAR ════════════════════════════════════════════════════ */}
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-4 items-start xl:sticky xl:top-4 xl:col-start-2 xl:row-start-1 xl:row-span-2">
+
+            {/* Idioma del contrato */}
+            <div className="bg-white border border-gray-200 rounded-xl p-4">
+              <h2 className="text-sm font-semibold text-gray-800">Idioma del contrato</h2>
+              <p className="text-xs text-gray-500 mt-0.5 mb-2.5">En qué idioma se imprimirá. Se puede cambiar después en &ldquo;Preparar contrato&rdquo;.</p>
+              <div className="grid grid-cols-2 rounded-lg border border-gray-300 bg-white p-0.5" role="radiogroup" aria-label="Idioma del contrato">
+                {([['es', 'Español'], ['en', 'English']] as const).map(([value, label]) => (
+                  <button key={value} type="button" role="radio" aria-checked={contractLang === value}
+                    onClick={() => setContractLang(value)} disabled={pending}
+                    className={`px-3 py-1.5 text-sm rounded-md transition-colors disabled:opacity-50 ${contractLang === value ? 'bg-blue-600 text-white font-medium' : 'text-gray-600 hover:bg-gray-50'}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
             {/* Seguros, Impuestos y Extras */}
             <div className="bg-white border border-gray-200 rounded-xl p-4">

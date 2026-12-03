@@ -8,6 +8,8 @@ import VehicleForm from '../../VehicleForm'
 import ToggleVehicleButton from './ToggleVehicleButton'
 import AuditHistoryLink from '@/components/dashboard/AuditHistoryLink'
 import VehiclePhotos from './VehiclePhotos'
+import VehicleDocuments from './VehicleDocuments'
+import { isAdminRole } from '@/lib/roles'
 
 export default function EditarVehiculoPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params)
@@ -53,7 +55,7 @@ export default function EditarVehiculoPage({ params }: { params: Promise<{ id: s
 
   return (
     <>
-      {(userRole === 'admin' || userRole === 'superadmin') && (
+      {(isAdminRole(userRole)) && (
         <div className="px-6 pt-4 flex justify-end"><AuditHistoryLink recordId={id} /></div>
       )}
       <VehicleForm
@@ -63,11 +65,17 @@ export default function EditarVehiculoPage({ params }: { params: Promise<{ id: s
         vehicle={vehicle as never}
         title={`Editar — ${vehicle.brand} ${vehicle.model}`}
         submitLabel="Guardar cambios"
-        isAdmin={userRole === 'admin' || userRole === 'superadmin'}
+        isAdmin={isAdminRole(userRole)}
       />
       <ToggleVehicleButton
         vehicleId={id}
         active={vehicle.active as boolean}
+      />
+      <VehicleDocuments
+        vehicleId={id}
+        tenantId={tenantId}
+        canEdit={isAdminRole(userRole)}
+        vehicleLabel={`${vehicle.brand} ${vehicle.model} · ${vehicle.plates}`}
       />
       <VehiclePhotos
         vehicleId={id}

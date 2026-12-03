@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { z } from 'zod'
+import { isAdminRole } from '@/lib/roles'
 
 const ClientSchema = z.object({
   full_name:       z.string().trim().min(1, 'El nombre es requerido').max(150),
@@ -255,7 +256,7 @@ export async function addToBlacklist(
 
   const ctx = await getContext()
   if (!ctx) return { error: 'No autorizado' }
-  if (ctx.role !== 'admin') return { error: 'Solo los administradores pueden gestionar la lista negra.' }
+  if (!isAdminRole(ctx.role)) return { error: 'Solo los administradores pueden gestionar la lista negra.' }
 
   // Verificar que no esté ya en lista negra
   const { data: existing } = await ctx.supabase
@@ -287,7 +288,7 @@ export async function addToBlacklist(
 export async function removeFromBlacklist(blacklistId: string, clientId: string) {
   const ctx = await getContext()
   if (!ctx) return { error: 'No autorizado' }
-  if (ctx.role !== 'admin') return { error: 'No autorizado' }
+  if (!isAdminRole(ctx.role)) return { error: 'No autorizado' }
 
   const { error } = await ctx.supabase
     .from('client_blacklist')

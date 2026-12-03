@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import CleanupForm from './CleanupForm'
+import { isAdminRole } from '@/lib/roles'
 
 export default async function LimpiezaPage() {
   const supabase = await createClient()
@@ -17,7 +18,7 @@ export default async function LimpiezaPage() {
     .eq('id', user.id)
     .single()
 
-  if (!profile?.tenant_id || profile.role !== 'admin') redirect('/dashboard')
+  if (!profile?.tenant_id || !isAdminRole(profile.role)) redirect('/dashboard')
 
   // Estadísticas actuales
   const { count: totalPhotos } = await supabase

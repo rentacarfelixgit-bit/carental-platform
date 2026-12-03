@@ -4,11 +4,12 @@ import { createAdminClient } from '@/lib/supabase/admin'
 import { createClient } from '@/lib/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
+import { ASSIGNABLE_ROLES, isAdminRole, type AssignableRole, ADMIN_ROLES } from '@/lib/roles'
 
 const CreateUserSchema = z.object({
   email: z.string().email('Correo inválido'),
   full_name: z.string().min(2, 'El nombre debe tener al menos 2 caracteres'),
-  role: z.enum(['admin', 'operator'], { message: 'Rol inválido' }),
+  role: z.enum(ASSIGNABLE_ROLES, { message: 'Rol inválido' }),
   password: z.string().min(8, 'La contraseña debe tener al menos 8 caracteres'),
 })
 
@@ -49,7 +50,7 @@ export async function createUser(
       .single()
 
     if (!profile?.tenant_id) return { error: 'No se pudo obtener el tenant' }
-    if (profile.role !== 'admin' && profile.role !== 'superadmin') {
+    if (!isAdminRole(profile.role)) {
       return { error: 'No tienes permisos para crear usuarios' }
     }
 
@@ -81,6 +82,8 @@ export async function createUser(
 
     if (dbError) {
       await admin.auth.admin.deleteUser(authData.user.id)
+      if (/invalid input value for enum/i.test(dbError.message))
+        return { error: 'Falta correr supabase_roles_nov2026.sql en Supabase para usar este rol.' }
       return { error: `Error al guardar el usuario: ${dbError.message}` }
     }
 
@@ -110,7 +113,7 @@ export async function changeUserPassword(
     .eq('id', currentUser.id)
     .single()
 
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin')) {
+  if (!profile || (!isAdminRole(profile.role))) {
     return { error: 'No tienes permisos para cambiar contraseñas.' }
   }
 
@@ -138,16 +141,16 @@ async function getAdminCtx() {
   if (!currentUser) return null
   const { data: profile } = await supabase
     .from('users').select('tenant_id, role').eq('id', currentUser.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin')) return null
+  if (!profile || (!isAdminRole(profile.role))) return null
   return { currentUserId: currentUser.id, tenantId: profile.tenant_id as string }
 }
 
 // ¿Quedaría el negocio sin ningún administrador activo?
 async function isLastActiveAdmin(admin: ReturnType<typeof createAdminClient>, tenantId: string, userId: string) {
   const { data: target } = await admin.from('users').select('role, active').eq('id', userId).eq('tenant_id', tenantId).single()
-  if (!target || target.role === 'operator' || !target.active) return false
+  if (!target || !isAdminRole(target.role) || !target.active) return false
   const { count } = await admin.from('users').select('id', { count: 'exact', head: true })
-    .eq('tenant_id', tenantId).in('role', ['admin', 'superadmin']).eq('active', true).neq('id', userId)
+    .eq('tenant_id', tenantId).in('role', ADMIN_ROLES).eq('active', true).neq('id', userId)
   return (count ?? 0) === 0
 }
 
@@ -176,6 +179,34 @@ export async function toggleUserActive(userId: string, active: boolean) {
   const { error: banError } = await admin.auth.admin.updateUserById(userId, { ban_duration: active ? 'none' : BAN_FOREVER })
   if (banError) return { error: `Se cambió el estado pero no se pudo ${active ? 'reactivar' : 'bloquear'} el acceso: ${banError.message}` }
 
+  revalidatePath('/dashboard/usuarios')
+  return { success: true }
+}
+
+/** Cambiar el rol de un usuario (Propietario, Administrador, Agente de renta, Auxiliar).
+ *  El nuevo rol se aplica cuando el usuario vuelve a iniciar sesión o se renueva su sesión. */
+export async function changeUserRole(userId: string, role: AssignableRole) {
+  const ctx = await getAdminCtx()
+  if (!ctx) return { error: 'No autorizado' }
+  if (!(ASSIGNABLE_ROLES as readonly string[]).includes(role)) return { error: 'Rol inválido' }
+  if (userId === ctx.currentUserId) return { error: 'No puedes cambiar tu propio rol.' }
+
+  const admin = createAdminClient(ctx.currentUserId)
+  const { data: target } = await admin.from('users').select('role')
+    .eq('id', userId).eq('tenant_id', ctx.tenantId).is('deleted_at', null).single()
+  if (!target) return { error: 'Usuario no encontrado.' }
+  if (target.role === 'superadmin') return { error: 'No se puede cambiar el rol de un superadmin.' }
+  if (!isAdminRole(role) && await isLastActiveAdmin(admin, ctx.tenantId, userId))
+    return { error: 'Debe quedar al menos un administrador activo.' }
+
+  const { error } = await admin.from('users')
+    .update({ role, updated_at: new Date().toISOString() })
+    .eq('id', userId).eq('tenant_id', ctx.tenantId)
+  if (error) {
+    if (/invalid input value for enum/i.test(error.message))
+      return { error: 'Falta correr supabase_roles_nov2026.sql en Supabase para usar este rol.' }
+    return { error: error.message }
+  }
   revalidatePath('/dashboard/usuarios')
   return { success: true }
 }

@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { z } from 'zod'
+import { isAdminRole } from '@/lib/roles'
 
 const currentYear = new Date().getFullYear()
 
@@ -64,7 +65,7 @@ async function getTenantAndRole() {
 }
 
 function isAdmin(role: string) {
-  return role === 'admin' || role === 'superadmin'
+  return isAdminRole(role)
 }
 
 // ── Crear vehículo ────────────────────────────────────────────────────────────

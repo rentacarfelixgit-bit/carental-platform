@@ -3,7 +3,7 @@
 // src/app/dashboard/reservas/[id]/inspecciones/[type]/InspeccionForm.tsx
 
 import { useActionState, useState } from 'react'
-import { useSearchParams } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import { createInspection } from '../actions'
 import DamageMap, { type DamagePoint } from './DamageMap'
 import PhotoUploader, { type InspectionPhotoInput } from './PhotoUploader'
@@ -32,10 +32,22 @@ interface Props {
   swapId?: string | null
   /** Recepción final con regreso tardío o sin fecha de retorno: ajuste del total */
   closePreview?: ClosePreview | null
+  /** Entrega: vehículo asignado, el elegido para entregar y los libres */
+  vehicleChoice?: { currentId: string | null; chosenId: string | null; options: { id: string; label: string }[] } | null
+  /** Se entró desde Inspección de vehículos: "volver" y "guardar" regresan ahí */
+  fromInsp?: boolean
 }
 
-export default function InspeccionForm({ reservationId, type, vehicleLabel, tenantId, inspectionId, baselinePhotos, swapId = null, closePreview = null }: Props) {
+export default function InspeccionForm({ reservationId, type, vehicleLabel, tenantId, inspectionId, baselinePhotos, swapId = null, closePreview = null, vehicleChoice = null, fromInsp = false }: Props) {
   const searchParams = useSearchParams()
+  const router = useRouter()
+  const needsVehicle = !!vehicleChoice && !vehicleChoice.chosenId
+  // Cambiar el vehículo recarga la página con sus fotos base (se elige antes de llenar la inspección)
+  function chooseVehicle(id: string) {
+    const p = new URLSearchParams(searchParams.toString())
+    if (id && id !== vehicleChoice?.currentId) p.set('vehiculo', id); else p.delete('vehiculo')
+    router.replace(`?${p.toString()}`)
+  }
   const preOdometer  = searchParams.get('odometer') ?? ''
   const preFuel      = searchParams.get('fuel') ?? ''
 
@@ -51,7 +63,9 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
   const title        = swapId
     ? (isCheckout ? 'Cambio de vehículo · Entrega del vehículo nuevo' : 'Cambio de vehículo · Recepción del vehículo actual')
     : (isCheckout ? 'Inspección de entrega (checkout)' : 'Inspección de recepción (check-in)')
-  const backHref     = swapId ? `/dashboard/reservas/${reservationId}/cambio-vehiculo` : `/dashboard/reservas/${reservationId}/inspecciones`
+  const backHref     = swapId ? `/dashboard/reservas/${reservationId}/cambio-vehiculo`
+    : fromInsp ? '/dashboard/inspeccion-vehiculos'
+    : `/dashboard/reservas/${reservationId}/inspecciones`
   const hasBaseline  = baselinePhotos.length > 0
 
   // Si hay fotos base y el usuario confirmó mismo estado, no se requieren fotos nuevas
@@ -79,13 +93,42 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
           </svg>
-          {swapId ? 'Cambio de vehículo' : 'Inspecciones'}
+          {swapId ? 'Cambio de vehículo' : fromInsp ? 'Insp. de Veh.' : 'Inspecciones'}
         </Link>
         <h1 className="text-xl font-semibold text-gray-900">{title}</h1>
         <p className="text-sm text-gray-500 mt-0.5">{vehicleLabel}</p>
       </div>
 
+      {/* Vehículo que se entrega: elegir si no tiene, o cambiarlo por el que de verdad sale */}
+      {vehicleChoice && (
+        <div className={`mb-6 rounded-xl border p-4 space-y-2 ${needsVehicle ? 'bg-amber-50 border-amber-200' : 'bg-white border-gray-200'}`}>
+          <label htmlFor="vehiculo-entrega" className="block text-sm font-medium text-gray-800">
+            Vehículo que se entrega {needsVehicle && <span className="text-red-500">*</span>}
+          </label>
+          <select id="vehiculo-entrega" value={vehicleChoice.chosenId ?? ''} disabled={pending}
+            onChange={e => chooseVehicle(e.target.value)}
+            className="w-full px-3 py-2 text-sm text-gray-900 border border-gray-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-blue-500">
+            {!vehicleChoice.currentId && <option value="">Selecciona el vehículo…</option>}
+            {vehicleChoice.options.map(o => (
+              <option key={o.id} value={o.id}>{o.label}{o.id === vehicleChoice.currentId ? ' (asignado)' : ''}</option>
+            ))}
+          </select>
+          <p className="text-xs text-gray-500">
+            {needsVehicle
+              ? 'Esta renta no tiene vehículo asignado: elige el que se entrega antes de tomar las fotos.'
+              : vehicleChoice.chosenId !== vehicleChoice.currentId
+                ? 'Se entregará este vehículo en lugar del asignado. La tarifa de la renta no cambia.'
+                : 'Si se entrega otro vehículo, cámbialo aquí antes de tomar las fotos. La tarifa de la renta no cambia.'}
+          </p>
+          {vehicleChoice.options.length === 0 && <p className="text-xs text-orange-600">No hay vehículos libres en este momento.</p>}
+        </div>
+      )}
+
       <form action={action} className="space-y-6">
+        {fromInsp && <input type="hidden" name="from" value="insp" />}
+        {vehicleChoice?.chosenId && vehicleChoice.chosenId !== vehicleChoice.currentId && (
+          <input type="hidden" name="assign_vehicle_id" value={vehicleChoice.chosenId} />
+        )}
         {/* Campos ocultos */}
         <input type="hidden" name="type"          value={type} />
         <input type="hidden" name="inspection_id" value={inspectionId} />
@@ -276,7 +319,7 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
           </Link>
           <button
             type="submit"
-            disabled={pending || !!photosBlocker}
+            disabled={pending || !!photosBlocker || needsVehicle}
             className="flex-1 flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium py-2.5 rounded-lg transition-colors disabled:opacity-60"
           >
             {pending ? (

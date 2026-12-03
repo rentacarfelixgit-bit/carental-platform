@@ -8,6 +8,7 @@ import { redirect } from 'next/navigation'
 import UsuariosTable from './UsuariosTable'
 import { parseSort, sortOrders, applySortParams, type SortState } from '@/lib/tableSort'
 import LinkPendingOverlay from '@/components/dashboard/LinkPendingOverlay'
+import { isAdminRole } from '@/lib/roles'
 
 const PAGE_SIZE = 20
 const SORT_KEYS = ['usuario', 'rol', 'estado', 'alta'] as const
@@ -40,7 +41,7 @@ export default async function UsuariosPage({ searchParams }: Props) {
     .eq('id', user.id)
     .single()
 
-  if (profile?.role !== 'admin' && profile?.role !== 'superadmin') {
+  if (!profile || !isAdminRole(profile.role)) {
     redirect('/dashboard')
   }
 

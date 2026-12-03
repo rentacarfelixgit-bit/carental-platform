@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import EquipmentInventory, { type InventoryItem } from './EquipmentInventory'
 import { rentalFolio } from '@/lib/rentalLabels'
+import { isAdminRole } from '@/lib/roles'
 
 export default async function EquipoPage() {
   const supabase = await createClient()
@@ -13,7 +14,7 @@ export default async function EquipoPage() {
   const { data: profile } = await supabase
     .from('users').select('tenant_id, role').eq('id', user.id).single()
   if (!profile?.tenant_id) redirect('/login')
-  const isAdmin = profile.role === 'admin' || profile.role === 'superadmin'
+  const isAdmin = isAdminRole(profile.role)
 
   const { data } = await supabase
     .from('equipment_items')

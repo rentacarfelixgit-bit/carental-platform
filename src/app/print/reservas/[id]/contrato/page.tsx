@@ -70,8 +70,13 @@ export default async function ContratoPrintPage({ params, searchParams }: Props)
     const s = typeof v === 'string' ? v : ''
     return s.slice(0, max)
   }
-  // Idioma de la primera hoja (elegido en "Preparar contrato")
-  const lang = parseContractLang(sp.lang)
+  // Idioma: ?lang=es|en (elegido al imprimir) o, si no viene, el guardado en la reserva
+  let lang = parseContractLang(sp.lang)
+  if (sp.lang !== 'es' && sp.lang !== 'en') {
+    const supa = await createClient()
+    const { data: langRow } = await supa.from('reservations').select('contract_lang').eq('id', id).maybeSingle()
+    lang = parseContractLang((langRow as { contract_lang?: string } | null)?.contract_lang)
+  }
   const L = CONTRACT_I18N[lang]
   // Datos del modal que llegan por URL
   const spFolio        = p('folio',        50)

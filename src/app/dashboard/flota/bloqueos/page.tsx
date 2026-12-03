@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import Link from 'next/link'
 import BlockForm from './BlockForm'
 import DeleteBlockButton from './DeleteBlockButton'
+import { isAdminRole } from '@/lib/roles'
 
 const REASON_LABELS: Record<string, string> = {
   maintenance: 'Mantenimiento',
@@ -20,7 +21,7 @@ export default async function BloqueosPage() {
     .from('users').select('tenant_id, role').eq('id', user.id).single()
   if (!profile) redirect('/login')
 
-  const isAdmin = profile.role === 'admin' || profile.role === 'superadmin'
+  const isAdmin = isAdminRole(profile.role)
 
   // Vehículos activos para el selector
   const { data: vehicles } = await supabase

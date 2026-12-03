@@ -4,6 +4,7 @@
 // pueden saltar ni editar. Filtros por fecha, usuario, módulo, acción y registro; orden; paginación; CSV.
 
 import Link from 'next/link'
+import { ROLE_INFO, isAdminRole } from '@/lib/roles'
 import { redirect } from 'next/navigation'
 import { createClient } from '@/lib/supabase/server'
 import { applySortParams, type SortState } from '@/lib/tableSort'
@@ -17,7 +18,7 @@ import { parseAuditFilters, filtersToParams, auditQuery } from './query'
 
 const PAGE_SIZE = 50
 const MAX_INLINE = 4
-const ROLE_LABELS: Record<string, string> = { superadmin: 'Superadmin', admin: 'Admin', operator: 'Operador' }
+const ROLE_LABELS: Record<string, string> = Object.fromEntries(Object.entries(ROLE_INFO).map(([k, v]) => [k, v.label]))
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 interface Props {
@@ -31,7 +32,7 @@ export default async function AuditoriaPage({ searchParams }: Props) {
   if (!user) redirect('/login')
 
   const { data: profile } = await supabase.from('users').select('tenant_id, role').eq('id', user.id).single()
-  if (!profile || (profile.role !== 'admin' && profile.role !== 'superadmin')) redirect('/dashboard')
+  if (!profile || (!isAdminRole(profile.role))) redirect('/dashboard')
 
   const { data: tenant } = await supabase.from('tenants').select('timezone').eq('id', profile.tenant_id).single()
   const tz = (tenant?.timezone as string | undefined) || 'America/Santo_Domingo'

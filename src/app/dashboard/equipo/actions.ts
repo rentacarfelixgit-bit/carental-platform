@@ -10,6 +10,7 @@ import {
   EQUIPMENT_TYPE_KEYS, EQUIPMENT_CONDITION, EQUIPMENT_TYPES,
   type EquipmentCondition, type EquipmentType,
 } from '@/lib/equipment'
+import { isAdminRole } from '@/lib/roles'
 
 type Result = { error?: string; success?: boolean }
 
@@ -22,7 +23,7 @@ async function getContext() {
   if (!profile?.tenant_id) return null
   return {
     supabase, user, tenantId: profile.tenant_id as string,
-    isAdmin: profile.role === 'admin' || profile.role === 'superadmin',
+    isAdmin: isAdminRole(profile.role),
   }
 }
 type Ctx = NonNullable<Awaited<ReturnType<typeof getContext>>>

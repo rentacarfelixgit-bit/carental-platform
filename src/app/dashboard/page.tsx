@@ -4,6 +4,8 @@ import { rentalFolio } from '@/lib/rentalLabels'
 import EventChip from './reservas/calendario/EventChip'
 import { EVENT_PEOPLE_SELECT, eventPeople, type CalendarEventRow, type CalendarEventType } from '@/lib/calendarEvents'
 import { isOpenEnded } from '@/lib/openEnded'
+import { redirect } from 'next/navigation'
+import { isLimitedRole, homeForRole } from '@/lib/roles'
 
 export default async function DashboardPage() {
   const supabase = await createClient()
@@ -14,6 +16,9 @@ export default async function DashboardPage() {
     .select('full_name, role, tenant_id')
     .eq('id', user!.id)
     .single()
+
+  // Auxiliar y mecánico tienen su propia página de inicio (también lo cubre el middleware)
+  if (isLimitedRole(profile?.role)) redirect(homeForRole(profile?.role))
 
   const firstName = profile?.full_name?.split(' ')[0] ?? 'Usuario'
 
@@ -170,7 +175,7 @@ export default async function DashboardPage() {
                         </span>
                       </p>
                       <p className="text-xs text-gray-500 truncate">
-                        {r.vehicles?.brand} {r.vehicles?.model} · {r.vehicles?.plates}
+                        {r.vehicles ? `${r.vehicles.brand} ${r.vehicles.model} · ${r.vehicles.plates}` : 'Sin vehículo asignado'}
                       </p>
                     </div>
                     <span className="text-xs text-gray-400 flex-shrink-0">{isOpenEnded(r.end_date) ? 'sin fecha de retorno' : `hasta ${r.end_date?.split('T')[0]}`}</span>
@@ -203,7 +208,7 @@ export default async function DashboardPage() {
                         </span>
                       </p>
                       <p className="text-xs text-gray-500 truncate">
-                        {r.vehicles?.brand} {r.vehicles?.model} · {r.vehicles?.plates}
+                        {r.vehicles ? `${r.vehicles.brand} ${r.vehicles.model} · ${r.vehicles.plates}` : 'Sin vehículo asignado'}
                       </p>
                     </div>
                     <span className="text-xs text-gray-400 flex-shrink-0">desde {r.start_date?.split('T')[0]}</span>

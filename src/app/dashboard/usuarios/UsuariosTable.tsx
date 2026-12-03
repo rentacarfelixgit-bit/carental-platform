@@ -8,15 +8,14 @@ import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import ToggleActiveButton from './ToggleActiveButton'
 import ChangePasswordModal from './ChangePasswordModal'
-import { deleteUser } from './actions'
+import { deleteUser, changeUserRole } from './actions'
+import { ASSIGNABLE_ROLES, ROLE_INFO, type AssignableRole } from '@/lib/roles'
 import { SortLinkTh } from '@/components/dashboard/SortableTh'
 import { applySortParams, type SortState } from '@/lib/tableSort'
 
-const roleLabels: Record<string, { label: string; className: string }> = {
-  superadmin: { label: 'Superadmin', className: 'bg-purple-100 text-purple-700' },
-  admin:      { label: 'Admin',      className: 'bg-blue-100 text-blue-700' },
-  operator:   { label: 'Operador',   className: 'bg-gray-100 text-gray-700' },
-}
+const roleLabels: Record<string, { label: string; className: string }> = Object.fromEntries(
+  Object.entries(ROLE_INFO).map(([k, v]) => [k, { label: v.label, className: v.badge }]),
+)
 
 interface User {
   id: string
@@ -43,6 +42,17 @@ export default function UsuariosTable({ usuarios, currentUserId, sort, sortBaseQ
   const [deleteError, setDeleteError] = useState('')
   const [notice, setNotice] = useState('')
   const [pending, startTransition] = useTransition()
+  const [rolePending, startRoleTransition] = useTransition()
+
+  function handleRoleChange(userId: string, name: string, role: AssignableRole) {
+    if (!confirm(`¿Cambiar el rol de ${name} a "${ROLE_INFO[role].label}"?\n\n${ROLE_INFO[role].description}.`)) return
+    startRoleTransition(async () => {
+      const res = await changeUserRole(userId, role)
+      if (res.error) { alert(res.error); return }
+      setNotice(`${name} ahora es ${ROLE_INFO[role].label}. El cambio se aplica cuando vuelva a iniciar sesión.`)
+      router.refresh()
+    })
+  }
 
   const sortHref = (next: SortState | null) => {
     const params = applySortParams(new URLSearchParams(sortBaseQuery), next)
@@ -115,9 +125,22 @@ export default function UsuariosTable({ usuarios, currentUserId, sort, sortBaseQ
                     </div>
                   </td>
                   <td className="px-4 py-3">
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium ${roleInfo.className}`}>
-                      {roleInfo.label}
-                    </span>
+                    {canDelete && !isCurrentUser && u.role !== 'superadmin' ? (
+                      // Cambiar rol (solo administradores; no el propio)
+                      <select
+                        value={u.role}
+                        disabled={rolePending}
+                        onChange={e => handleRoleChange(u.id, u.full_name, e.target.value as AssignableRole)}
+                        aria-label={`Rol de ${u.full_name}`}
+                        className={`text-xs font-medium rounded-md px-2 py-1 border border-transparent hover:border-gray-300 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer disabled:opacity-50 ${roleInfo.className}`}
+                      >
+                        {ASSIGNABLE_ROLES.map(r => <option key={r} value={r}>{ROLE_INFO[r].label}</option>)}
+                      </select>
+                    ) : (
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium ${roleInfo.className}`}>
+                        {roleInfo.label}
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${u.active ? 'text-green-700' : 'text-gray-400'}`}>

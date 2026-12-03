@@ -97,6 +97,13 @@ export async function saveContractDetails(
     .eq('id', reservationId).eq('tenant_id', tenantId)
   if (error) return { error: `No se pudo guardar el contrato: ${error.message}` }
 
+  // Idioma del contrato. Paso aparte: si aún no existe la columna (script SQL pendiente) no bloquea el guardado.
+  const lang = formData.get('print_lang')
+  if (lang === 'es' || lang === 'en') {
+    await supabase.from('reservations').update({ contract_lang: lang })
+      .eq('id', reservationId).eq('tenant_id', tenantId)
+  }
+
   revalidatePath(`/dashboard/reservas/${reservationId}`)
   if (r.client_id) revalidatePath(`/dashboard/clientes/${r.client_id}`)
   return { success: true, savedAt: Date.now() }
