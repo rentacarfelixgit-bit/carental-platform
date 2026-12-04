@@ -1,50 +1,26 @@
 'use client'
 
 // src/app/dashboard/flota/[id]/editar/VehiclePhotos.tsx
-// Galería de fotos base de carrocería — sube, muestra y elimina fotos por vehículo.
+// FOTOS DEL VEHÍCULO (juego actual): una foto por vista + fotos de daños.
+//  · Se suben aquí o en la inspección (entrega / recepción); siempre se muestran las más recientes.
+//  · Al cambiar la foto de una vista, la anterior se guarda solo para comparar (y las más viejas se descartan).
+//  · Las inspecciones usan este mismo juego como referencia ("¿el vehículo volvió con los mismos daños?").
 
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createClient } from '@/lib/supabase/client'
+import {
+  addVehiclePhotos, loadVehiclePhotos, removeVehiclePhoto, signVehiclePhotos, VIEW_ANGLES,
+  type VehiclePhotoRow,
+} from '@/lib/vehiclePhotoSet'
 
-// ── Tipos ─────────────────────────────────────────────────────────────────────
-
-type Angle = 'front' | 'rear' | 'left' | 'right' | 'interior' | 'other'
-
-const ANGLE_LABELS: Record<Angle, string> = {
-  front:    'Frente',
-  rear:     'Trasera',
-  left:     'Lateral izq.',
-  right:    'Lateral der.',
-  interior: 'Interior',
-  other:    'Otro',
+const LABELS: Record<string, string> = {
+  front: 'Frente', rear: 'Trasera', left: 'Lateral izq.', right: 'Lateral der.', interior: 'Interior', other: 'Daño / otra',
 }
-
-interface ExistingPhoto {
-  id: string
-  storage_path: string
-  angle: Angle | null
-  notes: string | null
-  signedUrl: string | null   // null mientras se obtiene
-}
-
-interface PendingPhoto {
-  localUrl: string
-  angle: Angle
-  storagePath: string | null  // null = subiendo
-  error?: string
-}
-
-interface Props {
-  vehicleId: string
-  tenantId: string
-}
-
-// ── Compresión ────────────────────────────────────────────────────────────────
+const REQUIRED = ['front', 'rear', 'left', 'right']
 
 async function compressImage(file: File): Promise<Blob> {
   return new Promise(resolve => {
-    const MAX_PX  = 1200
-    const QUALITY = 0.78
+    const MAX_PX = 1600, QUALITY = 0.8
     const img = new Image()
     const url = URL.createObjectURL(file)
     img.onload = () => {
@@ -52,11 +28,10 @@ async function compressImage(file: File): Promise<Blob> {
       let { width, height } = img
       if (width > MAX_PX || height > MAX_PX) {
         if (width > height) { height = Math.round(height * MAX_PX / width); width = MAX_PX }
-        else                { width  = Math.round(width  * MAX_PX / height); height = MAX_PX }
+        else { width = Math.round(width * MAX_PX / height); height = MAX_PX }
       }
       const canvas = document.createElement('canvas')
-      canvas.width  = width
-      canvas.height = height
+      canvas.width = width; canvas.height = height
       canvas.getContext('2d')!.drawImage(img, 0, 0, width, height)
       canvas.toBlob(blob => resolve(blob ?? file), 'image/jpeg', QUALITY)
     }
@@ -65,305 +40,208 @@ async function compressImage(file: File): Promise<Blob> {
   })
 }
 
-// ── Componente ────────────────────────────────────────────────────────────────
+const fmtDate = (d: string) => new Date(d).toLocaleDateString('es-DO', { day: '2-digit', month: '2-digit', year: 'numeric' })
 
-export default function VehiclePhotos({ vehicleId, tenantId }: Props) {
-  const supabase   = createClient()
-  const inputRef   = useRef<HTMLInputElement>(null)
+export default function VehiclePhotos({ vehicleId, tenantId }: { vehicleId: string; tenantId: string }) {
+  const [supabase] = useState(() => createClient())
+  const [current, setCurrent] = useState<VehiclePhotoRow[]>([])
+  const [previous, setPrevious] = useState<VehiclePhotoRow[]>([])
+  const [urls, setUrls] = useState<Map<string, string>>(new Map())
+  const [loading, setLoading] = useState(true)
+  const [needsSql, setNeedsSql] = useState(false)
+  const [busy, setBusy] = useState<string | null>(null)   // vista subiendo o id borrando
+  const [error, setError] = useState('')
+  const [showPrevious, setShowPrevious] = useState(false)
+  const target = useRef<string>('front')                   // vista a la que va la próxima foto
+  const cameraRef = useRef<HTMLInputElement>(null)
+  const galleryRef = useRef<HTMLInputElement>(null)
 
-  const [existing, setExisting]   = useState<ExistingPhoto[]>([])
-  const [pending,  setPending]    = useState<PendingPhoto[]>([])
-  const [loading,  setLoading]    = useState(true)
-  const [angle,    setAngle]      = useState<Angle>('front')
-  const [deleting, setDeleting]   = useState<string | null>(null)
-
-  // ── Cargar fotos existentes ──────────────────────────────────────────────
-
-  const loadPhotos = useCallback(async () => {
-    setLoading(true)
-    const { data, error } = await supabase
-      .from('vehicle_photos')
-      .select('id, storage_path, angle, notes')
-      .eq('vehicle_id', vehicleId)
-      .order('created_at', { ascending: true })
-
-    if (error || !data) { setLoading(false); return }
-
-    // Obtener signed URLs (bucket privado, válidas 1 hora)
-    const photos: ExistingPhoto[] = await Promise.all(
-      data.map(async (row) => {
-        const { data: signed } = await supabase.storage
-          .from('vehicle-photos')
-          .createSignedUrl(row.storage_path, 3600)
-        return {
-          id:           row.id,
-          storage_path: row.storage_path,
-          angle:        (row.angle as Angle) ?? null,
-          notes:        row.notes ?? null,
-          signedUrl:    signed?.signedUrl ?? null,
-        }
-      })
-    )
-
-    setExisting(photos)
-    setLoading(false)
-  }, [vehicleId, supabase])
-
-  useEffect(() => { loadPhotos() }, [loadPhotos])
-
-  // ── Subir fotos nuevas ───────────────────────────────────────────────────
-
-  async function handleFiles(files: FileList | null) {
-    if (!files || files.length === 0) return
-
-    const newPending: PendingPhoto[] = Array.from(files).map(f => ({
-      localUrl:    URL.createObjectURL(f),
-      angle,
-      storagePath: null,
-    }))
-    const startIdx = pending.length
-    setPending(prev => [...prev, ...newPending])
-
-    const results = await Promise.all(
-      Array.from(files).map(async (file, i) => {
-        const compressed  = await compressImage(file)
-        const storagePath = `${tenantId}/${vehicleId}/${Date.now()}_${i}.jpg`
-
-        const { error: uploadErr } = await supabase.storage
-          .from('vehicle-photos')
-          .upload(storagePath, compressed, { contentType: 'image/jpeg', upsert: false })
-
-        if (uploadErr) return { storagePath: null, error: uploadErr.message }
-
-        // Registrar en DB
-        const { error: dbErr } = await supabase
-          .from('vehicle_photos')
-          .insert({ vehicle_id: vehicleId, tenant_id: tenantId, storage_path: storagePath, angle })
-
-        if (dbErr) {
-          // Limpiar Storage si falla la DB
-          await supabase.storage.from('vehicle-photos').remove([storagePath])
-          return { storagePath: null, error: dbErr.message }
-        }
-
-        return { storagePath, error: null }
-      })
-    )
-
-    // Actualizar previews
-    setPending(prev => {
-      const updated = [...prev]
-      results.forEach((r, i) => {
-        updated[startIdx + i] = { ...updated[startIdx + i], storagePath: r.storagePath, error: r.error ?? undefined }
-      })
-      return updated
+  async function fetchAll() {
+    const res = await loadVehiclePhotos(supabase, vehicleId)
+    const signed = await signVehiclePhotos(supabase, [...res.current, ...res.previous])
+    return { ...res, signed }
+  }
+  async function reload() {
+    const r = await fetchAll()
+    setCurrent(r.current); setPrevious(r.previous); setUrls(r.signed); setNeedsSql(!!r.needsSql)
+  }
+  useEffect(() => {
+    let alive = true
+    fetchAll().then(r => {
+      if (!alive) return
+      setCurrent(r.current); setPrevious(r.previous); setUrls(r.signed); setNeedsSql(!!r.needsSql); setLoading(false)
     })
+    return () => { alive = false }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vehicleId])
 
-    // Recargar fotos existentes para mostrar las nuevas con signed URL
-    const allOk = results.every(r => !r.error)
-    if (allOk) {
-      await loadPhotos()
-      setPending([])
+  function pick(angle: string, mode: 'camera' | 'gallery') {
+    target.current = angle
+    ;(mode === 'camera' ? cameraRef : galleryRef).current?.click()
+  }
+
+  async function upload(files: FileList | null) {
+    if (!files?.length) return
+    const angle = target.current
+    setBusy(angle); setError('')
+    // Una vista lleva una sola foto (la última elegida); en "Daño / otra" se pueden subir varias
+    const list = angle === 'other' ? Array.from(files) : [files[files.length - 1]]
+    const uploaded: { storage_path: string; angle: string }[] = []
+    for (const file of list) {
+      const blob = await compressImage(file)
+      const path = `${tenantId}/${vehicleId}/${angle}_${crypto.randomUUID()}.jpg`
+      const { error: upErr } = await supabase.storage.from('vehicle-photos').upload(path, blob, { contentType: 'image/jpeg', upsert: false })
+      if (upErr) { setError(`No se pudo subir la foto: ${upErr.message}`); continue }
+      uploaded.push({ storage_path: path, angle })
     }
+    if (uploaded.length) {
+      const res = await addVehiclePhotos(supabase, { tenantId, vehicleId, bucket: 'vehicle-photos', photos: uploaded })
+      if (res.error) {
+        await supabase.storage.from('vehicle-photos').remove(uploaded.map(u => u.storage_path))
+        setError(/superseded_at|bucket|inspection_id/.test(res.error)
+          ? 'Falta correr supabase_fotos_vehiculo_dic2026.sql en Supabase.'
+          : `No se pudo guardar la foto: ${res.error}`)
+      }
+    }
+    if (cameraRef.current) cameraRef.current.value = ''
+    if (galleryRef.current) galleryRef.current.value = ''
+    await reload()
+    setBusy(null)
   }
 
-  // ── Eliminar foto existente ──────────────────────────────────────────────
-
-  async function deletePhoto(photo: ExistingPhoto) {
-    setDeleting(photo.id)
-
-    await supabase.storage.from('vehicle-photos').remove([photo.storage_path])
-    await supabase.from('vehicle_photos').delete().eq('id', photo.id)
-
-    setExisting(prev => prev.filter(p => p.id !== photo.id))
-    setDeleting(null)
+  async function remove(photo: VehiclePhotoRow) {
+    const isViewPhoto = (VIEW_ANGLES as readonly string[]).includes(photo.angle ?? '')
+    const hasPrev = previous.some(p => p.angle === photo.angle)
+    if (!confirm(isViewPhoto && hasPrev
+      ? `¿Quitar esta foto de ${LABELS[photo.angle!]}? Vuelve a quedar la foto anterior.`
+      : '¿Quitar esta foto?')) return
+    setBusy(photo.id); setError('')
+    const res = await removeVehiclePhoto(supabase, vehicleId, photo)
+    if (res.error) setError(res.error)
+    await reload()
+    setBusy(null)
   }
 
-  // ── Render ───────────────────────────────────────────────────────────────
+  const origin = (p: VehiclePhotoRow) => `${p.inspection_id ? 'Inspección' : 'Flotilla'} · ${fmtDate(p.created_at)}`
+  const others = current.filter(p => !(VIEW_ANGLES as readonly string[]).includes(p.angle ?? ''))
+  const missing = REQUIRED.filter(a => !current.some(p => p.angle === a))
+
+  const Img = ({ p, small = false }: { p: VehiclePhotoRow; small?: boolean }) => (
+    <a href={urls.get(p.id) || '#'} target="_blank" rel="noopener noreferrer" className={`block ${small ? 'aspect-[4/3]' : 'aspect-[4/3]'} bg-gray-100 rounded-lg overflow-hidden`}>
+      {urls.get(p.id)
+        // eslint-disable-next-line @next/next/no-img-element
+        ? <img src={urls.get(p.id)} alt={LABELS[p.angle ?? 'other']} className="w-full h-full object-cover" />
+        : <div className="w-full h-full" />}
+    </a>
+  )
 
   return (
     <div className="mx-6 mb-6 bg-white border border-gray-200 rounded-xl overflow-hidden">
+      <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={e => upload(e.target.files)} />
+      <input ref={galleryRef} type="file" accept="image/*" multiple className="hidden" onChange={e => upload(e.target.files)} />
 
-      {/* Header */}
-      <div className="px-5 py-4 border-b border-gray-100">
-        <h2 className="text-sm font-medium text-gray-700">
-          Fotos de carrocería
-          <span className="ml-2 text-xs text-gray-400 font-normal">
-            {existing.length} foto{existing.length !== 1 ? 's' : ''} registrada{existing.length !== 1 ? 's' : ''}
-          </span>
-        </h2>
-        <p className="text-xs text-gray-400 mt-0.5">
-          Registro fotográfico permanente del vehículo. Se mostrará durante las inspecciones.
-        </p>
-      </div>
-
-      <div className="p-5 space-y-5">
-
-        {/* Grid de fotos existentes */}
-        {loading ? (
-          <div className="flex items-center justify-center py-8">
-            <div className="animate-spin w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full" />
-          </div>
-        ) : existing.length === 0 && pending.length === 0 ? (
-          <div className="text-center py-8 text-gray-400">
-            <svg className="w-10 h-10 mx-auto mb-2 opacity-30" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5zm10.5-11.25h.008v.008h-.008V8.25zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" />
-            </svg>
-            <p className="text-sm">Sin fotos registradas aún</p>
-            <p className="text-xs mt-1">Agrega fotos de los 4 ángulos principales del vehículo</p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-
-            {/* Fotos existentes */}
-            {existing.map(photo => (
-              <div key={photo.id} className="relative group aspect-[4/3] rounded-lg overflow-hidden bg-gray-100">
-                {photo.signedUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={photo.signedUrl}
-                    alt={photo.angle ? ANGLE_LABELS[photo.angle] : 'Foto'}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center">
-                    <div className="animate-spin w-4 h-4 border-2 border-gray-400 border-t-transparent rounded-full" />
-                  </div>
-                )}
-
-                {/* Badge de ángulo */}
-                {photo.angle && (
-                  <span className="absolute bottom-1 left-1 px-1.5 py-0.5 text-xs font-medium bg-black/60 text-white rounded">
-                    {ANGLE_LABELS[photo.angle]}
-                  </span>
-                )}
-
-                {/* Botón eliminar (visible en hover) */}
-                <button
-                  type="button"
-                  onClick={() => deletePhoto(photo)}
-                  disabled={deleting === photo.id}
-                  className="absolute top-1 right-1 w-7 h-7 rounded-full bg-black/60 flex items-center justify-center text-white opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-600 disabled:opacity-60"
-                >
-                  {deleting === photo.id ? (
-                    <svg className="animate-spin w-3.5 h-3.5" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
-                    </svg>
-                  ) : (
-                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                    </svg>
-                  )}
-                </button>
-              </div>
-            ))}
-
-            {/* Fotos en proceso de subida */}
-            {pending.map((photo, idx) => (
-              <div key={`pending-${idx}`} className="relative aspect-[4/3] rounded-lg overflow-hidden bg-gray-100">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={photo.localUrl} alt="Subiendo..." className="w-full h-full object-cover" />
-
-                {!photo.error && photo.storagePath === null && (
-                  <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
-                    <svg className="animate-spin w-6 h-6 text-white" fill="none" viewBox="0 0 24 24">
-                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
-                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
-                    </svg>
-                  </div>
-                )}
-                {photo.error && (
-                  <div className="absolute inset-0 bg-red-500/70 flex items-center justify-center p-2">
-                    <p className="text-white text-xs text-center">Error al subir</p>
-                  </div>
-                )}
-
-                <span className="absolute bottom-1 left-1 px-1.5 py-0.5 text-xs font-medium bg-black/60 text-white rounded">
-                  {ANGLE_LABELS[photo.angle]}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* Sección de subida */}
-        <div className="border-t border-gray-100 pt-4 space-y-3">
-
-          {/* Selector de ángulo */}
-          <div>
-            <label className="block text-xs font-medium text-gray-600 mb-1.5">
-              Ángulo de la foto
-            </label>
-            <div className="flex flex-wrap gap-2">
-              {(Object.entries(ANGLE_LABELS) as [Angle, string][]).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setAngle(key)}
-                  className={`px-3 py-1 text-xs rounded-full border transition-colors ${
-                    angle === key
-                      ? 'bg-blue-600 border-blue-600 text-white font-medium'
-                      : 'border-gray-300 text-gray-600 hover:border-blue-400 hover:text-blue-600'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Botones de captura */}
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                if (inputRef.current) {
-                  inputRef.current.setAttribute('capture', 'environment')
-                  inputRef.current.click()
-                }
-              }}
-              className="flex-1 flex items-center justify-center gap-2 py-2.5 text-sm border-2 border-dashed border-gray-300 rounded-lg text-gray-500 hover:border-blue-400 hover:text-blue-500 transition-colors"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0zM18.75 10.5h.008v.008h-.008V10.5z" />
-              </svg>
-              Tomar foto
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (inputRef.current) {
-                  inputRef.current.removeAttribute('capture')
-                  inputRef.current.click()
-                }
-              }}
-              className="flex-1 flex items-center justify-center gap-2 py-2.5 text-sm border-2 border-dashed border-gray-300 rounded-lg text-gray-500 hover:border-blue-400 hover:text-blue-500 transition-colors"
-            >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 001.5-1.5V6a1.5 1.5 0 00-1.5-1.5H3.75A1.5 1.5 0 002.25 6v12a1.5 1.5 0 001.5 1.5zm10.5-11.25h.008v.008h-.008V8.25zm.375 0a.375.375 0 11-.75 0 .375.375 0 01.75 0z" />
-              </svg>
-              Galería
-            </button>
-          </div>
-
-          <p className="text-xs text-gray-400 text-center">
-            Selecciona el ángulo antes de subir · Las fotos se comprimen automáticamente
+      <div className="px-5 py-4 border-b border-gray-100 flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-medium text-gray-700">Fotos del vehículo</h2>
+          <p className="text-xs text-gray-400 mt-0.5">
+            Una foto por vista, siempre la más reciente (de aquí o de la última inspección). Al cambiar una, la anterior se guarda solo para comparar.
           </p>
         </div>
-
+        {previous.length > 0 && (
+          <button type="button" onClick={() => setShowPrevious(v => !v)} className="text-xs font-medium text-blue-600 hover:text-blue-700">
+            {showPrevious ? 'Ocultar fotos anteriores' : `Comparar con las anteriores (${previous.length})`}
+          </button>
+        )}
       </div>
 
-      <input
-        ref={inputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        className="hidden"
-        onChange={e => handleFiles(e.target.files)}
-      />
+      {needsSql && <p className="mx-5 mt-4 text-sm rounded-lg px-3 py-2 bg-amber-50 border border-amber-200 text-amber-800">Falta correr supabase_fotos_vehiculo_dic2026.sql en Supabase para que las fotos se manejen por vista.</p>}
+      {error && <p className="mx-5 mt-4 text-sm rounded-lg px-3 py-2 bg-red-50 border border-red-200 text-red-700">{error}</p>}
+      {!loading && missing.length > 0 && (
+        <p className="mx-5 mt-4 text-xs rounded-lg px-3 py-2 bg-amber-50 border border-amber-200 text-amber-800">
+          Faltan: {missing.map(a => LABELS[a]).join(', ')}. Se pueden tomar aquí o en la primera entrega.
+        </p>
+      )}
+
+      {loading ? (
+        <div className="py-10 flex justify-center"><div className="animate-spin w-5 h-5 border-2 border-blue-600 border-t-transparent rounded-full" /></div>
+      ) : (
+        <div className="p-5 space-y-6">
+          {/* Una tarjeta por vista */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {VIEW_ANGLES.map(angle => {
+              const photo = current.find(p => p.angle === angle)
+              const prev = previous.filter(p => p.angle === angle)
+              return (
+                <div key={angle} className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-gray-700">{LABELS[angle]}</span>
+                    {!photo && REQUIRED.includes(angle) && <span className="text-[10px] font-medium text-amber-700">Falta</span>}
+                  </div>
+                  {photo ? (
+                    <>
+                      <Img p={photo} />
+                      <p className="text-[10px] text-gray-400">{origin(photo)}</p>
+                    </>
+                  ) : (
+                    <div className="aspect-[4/3] rounded-lg border border-dashed border-gray-300 flex items-center justify-center text-xs text-gray-400">
+                      {busy === angle ? 'Subiendo…' : 'Sin foto'}
+                    </div>
+                  )}
+                  <div className="flex gap-1 text-[11px]">
+                    <button type="button" onClick={() => pick(angle, 'camera')} disabled={!!busy}
+                      className="flex-1 py-1 rounded border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50">
+                      {busy === angle ? '…' : photo ? 'Cambiar' : 'Tomar'}
+                    </button>
+                    <button type="button" onClick={() => pick(angle, 'gallery')} disabled={!!busy}
+                      className="flex-1 py-1 rounded border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50">Galería</button>
+                    {photo && (
+                      <button type="button" onClick={() => remove(photo)} disabled={!!busy} title="Quitar"
+                        className="px-2 py-1 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50">✕</button>
+                    )}
+                  </div>
+                  {showPrevious && prev.map(p => (
+                    <div key={p.id} className="pt-1 opacity-80">
+                      <p className="text-[10px] font-medium text-gray-500">Anterior</p>
+                      <Img p={p} small />
+                      <p className="text-[10px] text-gray-400">{origin(p)}</p>
+                    </div>
+                  ))}
+                </div>
+              )
+            })}
+          </div>
+
+          {/* Daños / otras fotos */}
+          <div className="border-t border-gray-100 pt-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-medium text-gray-700">Daños y otras fotos ({others.length})</h3>
+                <p className="text-[11px] text-gray-400">Rayones, golpes, etc. Se quedan hasta que los quites (por ejemplo, cuando se reparen).</p>
+              </div>
+              <div className="flex gap-1 text-[11px]">
+                <button type="button" onClick={() => pick('other', 'camera')} disabled={!!busy}
+                  className="px-2 py-1 rounded border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50">{busy === 'other' ? 'Subiendo…' : '+ Tomar'}</button>
+                <button type="button" onClick={() => pick('other', 'gallery')} disabled={!!busy}
+                  className="px-2 py-1 rounded border border-gray-200 text-gray-600 hover:bg-gray-50 disabled:opacity-50">+ Galería</button>
+              </div>
+            </div>
+            {others.length > 0 && (
+              <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-6 gap-2">
+                {others.map(p => (
+                  <div key={p.id} className="space-y-1">
+                    <Img p={p} small />
+                    <div className="flex items-center justify-between gap-1">
+                      <p className="text-[10px] text-gray-400 truncate">{origin(p)}</p>
+                      <button type="button" onClick={() => remove(p)} disabled={!!busy} title="Quitar"
+                        className="text-[11px] text-red-600 hover:text-red-700 disabled:opacity-50">✕</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   )
 }

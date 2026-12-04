@@ -4,9 +4,10 @@ import { createClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import { randomUUID } from 'crypto'
 import InspeccionForm from './InspeccionForm'
-import { previewClose, type CloseRow } from '@/lib/rentalClose'
+import type { CloseRow } from '@/lib/rentalClose'
 import { listAssignableVehicles } from '@/lib/vehicleAvailability'
 import { checkReturnAllowed } from '@/lib/returnGate'
+import { loadBaselineSet, signBaseline } from '@/lib/inspectionBaseline'
 import { auxiliarCanAttend } from '@/lib/auxiliarScope'
 import { isLimitedRole } from '@/lib/roles'
 import Link from 'next/link'
@@ -125,30 +126,10 @@ export default async function InspeccionTypePage({ params, searchParams }: Props
 
   const vehicleLabel = v ? `${v.brand} ${v.model} · ${v.plates}` : ''
 
-  // ── Fotos base del vehículo ──────────────────────────────────────────────
-  let baselinePhotos: BaselinePhoto[] = []
-
-  const vehicleId = inspectedVehicleId
-  if (vehicleId) {
-    const { data: vPhotos } = await supabase
-      .from('vehicle_photos')
-      .select('id, storage_path, angle')
-      .eq('vehicle_id', vehicleId)
-      .order('created_at', { ascending: true })
-
-    if (vPhotos?.length) {
-      const paths = vPhotos.map(p => p.storage_path)
-      const { data: signedData } = await supabase.storage
-        .from('vehicle-photos')
-        .createSignedUrls(paths, 3600)
-
-      baselinePhotos = vPhotos.map((p, i) => ({
-        id:        p.id,
-        signedUrl: signedData?.[i]?.signedUrl ?? '',
-        angle:     p.angle ?? null,
-      }))
-    }
-  }
+  // ── Fotos de referencia: el juego más reciente del vehículo (entrega anterior, inspección o Flotilla) ──
+  const baselineSet = await loadBaselineSet(supabase, inspectedVehicleId)
+  const baselinePhotos: BaselinePhoto[] = await signBaseline(supabase, baselineSet)
+  const baselineLabel = `Fotos actuales del vehículo${baselineSet.updatedAt ? ` (actualizadas el ${new Date(baselineSet.updatedAt).toLocaleDateString('es-DO')})` : ''}`
 
   // UUID pre-generado: permite subir fotos a Storage antes del submit del form
   const inspectionId = randomUUID()
@@ -163,15 +144,10 @@ export default async function InspeccionTypePage({ params, searchParams }: Props
       tenantId={profile.tenant_id}
       inspectionId={inspectionId}
       baselinePhotos={baselinePhotos}
+      baselineLabel={baselineLabel}
       swapId={swapId}
       vehicleChoice={vehicleChoice}
       fromInsp={from === 'insp' || isLimitedRole(profile.role)}
-      closePreview={(() => {
-        // Recepción final: ¿se regresó tarde o no tenía fecha de retorno?
-        if (type !== 'checkin' || swapId) return null
-        const p = previewClose(reservation as unknown as CloseRow)
-        return p.needsAdjust ? p : null
-      })()}
     />
   )
 }

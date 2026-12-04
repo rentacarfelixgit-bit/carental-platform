@@ -8,9 +8,11 @@ import { redirect } from 'next/navigation'
 import { z } from 'zod'
 import { REQUIRED_INSPECTION_ANGLES, PHOTO_ANGLES, angleLabel } from '@/lib/photoAngles'
 import { finalizeVehicleSwapIfComplete } from '@/lib/vehicleSwapFinalize'
-import { applyCloseAdjustment, previewClose, readCloseChoice, closeChoiceError, type CloseRow } from '@/lib/rentalClose'
+import { applyCloseAdjustment, type CloseRow } from '@/lib/rentalClose'
 import { assignVehicleToRental } from '@/lib/vehicleAvailability'
 import { checkReturnAllowed } from '@/lib/returnGate'
+import { loadBaselineSet } from '@/lib/inspectionBaseline'
+import { addVehiclePhotos } from '@/lib/vehiclePhotoSet'
 import { auxiliarCanAttend } from '@/lib/auxiliarScope'
 import { isLimitedRole } from '@/lib/roles'
 
@@ -166,24 +168,11 @@ export async function createInspection(
     if ((openSwaps ?? 0) > 0) return { error: 'Hay un cambio de vehículo en proceso. Termínalo antes de registrar la recepción final.' }
   }
 
-  // ── Regreso anticipado: quien cierra debe elegir cómo cobrar (antes de guardar nada) ──
-  if (!swapId && parsed.data.type === 'checkin') {
-    const { data: rc } = await ctx.supabase.from('reservations')
-      .select('id, start_date, end_date, total_amount, daily_rate, price_breakdown')
-      .eq('id', reservationId).eq('tenant_id', ctx.tenantId).single()
-    if (rc) {
-      const msg = closeChoiceError(previewClose(rc as CloseRow), readCloseChoice(formData))
-      if (msg) return { error: msg }
-    }
-  }
-
   // ── Validar fotos (mismas reglas que el formulario) ─────────────────────────
   const photos = readPhotos(formData)
-  const { count: baselineCount } = await ctx.supabase
-    .from('vehicle_photos')
-    .select('id', { count: 'exact', head: true })
-    .eq('vehicle_id', inspectedVehicleId)
-  const hasBaseline   = (baselineCount ?? 0) > 0
+  // Referencia: el juego de fotos más reciente del vehículo (las fotos completas se toman una sola vez)
+  const baseline      = await loadBaselineSet(ctx.supabase, inspectedVehicleId)
+  const hasBaseline   = baseline.items.length > 0
   const sameCondition = formData.get('same_condition') as string | null
 
   if (!hasBaseline) {
@@ -194,9 +183,9 @@ export async function createInspection(
       return { error: `Faltan fotos de: ${missing.map(a => angleLabel(a)).join(', ')}.` }
     }
   } else if (sameCondition === 'false' && photos.length === 0) {
-    return { error: 'Agrega al menos una foto de los cambios detectados en la carrocería.' }
+    return { error: 'Agrega al menos una foto de los daños nuevos.' }
   } else if (sameCondition !== 'true' && sameCondition !== 'false') {
-    return { error: 'Indica si el vehículo está en el mismo estado que las fotos registradas.' }
+    return { error: 'Indica si el vehículo tiene los mismos daños que en las fotos.' }
   }
 
   // Insertar inspección usando el UUID pre-generado (fotos ya subidas con ese ID)
@@ -252,6 +241,14 @@ export async function createInspection(
         angle:         p.angle,
       }))
     )
+    // Estas fotos pasan a ser las fotos ACTUALES del vehículo (reemplazan su vista; las anteriores
+    // quedan solo para comparar). Si aún no se corrió el SQL de fotos, se omite sin fallar.
+    if (inspectedVehicleId) {
+      await addVehiclePhotos(ctx.supabase, {
+        tenantId: ctx.tenantId, vehicleId: inspectedVehicleId, bucket: 'inspection-photos', inspectionId: inspection.id,
+        photos: photos.map(p => ({ storage_path: p.path, angle: p.angle })),
+      })
+    }
   }
 
   // ── Cambio de vehículo: no cambia el estado de la renta; se cierra al tener ambas inspecciones
@@ -267,9 +264,11 @@ export async function createInspection(
     redirect(finished ? `/dashboard/reservas/${reservationId}?cambio=ok` : `/dashboard/reservas/${reservationId}/cambio-vehiculo`)
   }
 
-  // ── Cierre: regreso tardío o renta sin fecha de retorno → ajustar fecha y total ──
+  // ── Cierre automático (en la inspección ya no se pregunta el cobro) ──
+  // Fecha de regreso = la real. Sin fecha de retorno o tardío: días reales (4 h de tolerancia).
+  // Adelantado: se cobra lo pactado. Queda en el historial de la renta.
   if (parsed.data.type === 'checkin') {
-    const adj = await applyCloseAdjustment(ctx.supabase, ctx.tenantId, ctx.user.id, reservationId, readCloseChoice(formData))
+    const adj = await applyCloseAdjustment(ctx.supabase, ctx.tenantId, ctx.user.id, reservationId, { earlyMode: 'full' })
     if (adj.error) return { error: `La inspección se guardó, pero no se pudo ajustar el total: ${adj.error}` }
   }
 

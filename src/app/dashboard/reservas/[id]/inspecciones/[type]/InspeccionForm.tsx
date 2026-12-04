@@ -10,8 +10,6 @@ import PhotoUploader, { type InspectionPhotoInput } from './PhotoUploader'
 import { REQUIRED_INSPECTION_ANGLES, angleLabel } from '@/lib/photoAngles'
 import Link from 'next/link'
 import type { BaselinePhoto } from './page'
-import CloseAdjustment from './CloseAdjustment'
-import type { ClosePreview } from '@/lib/rentalClose'
 
 const FUEL_LABELS: Record<string, string> = {
   full:            'Lleno (100%)',
@@ -28,17 +26,18 @@ interface Props {
   tenantId: string
   inspectionId: string          // UUID pre-generado para subir fotos antes del submit
   baselinePhotos: BaselinePhoto[]
+  /** De dónde salen las fotos de referencia (p. ej. "Fotos de la entrega del 3/12/2026") */
+  baselineLabel?: string
   /** Si la inspección es parte de un cambio de vehículo */
   swapId?: string | null
   /** Recepción final con regreso tardío o sin fecha de retorno: ajuste del total */
-  closePreview?: ClosePreview | null
   /** Entrega: vehículo asignado, el elegido para entregar y los libres */
   vehicleChoice?: { currentId: string | null; chosenId: string | null; options: { id: string; label: string }[] } | null
   /** Se entró desde Inspección de vehículos: "volver" y "guardar" regresan ahí */
   fromInsp?: boolean
 }
 
-export default function InspeccionForm({ reservationId, type, vehicleLabel, tenantId, inspectionId, baselinePhotos, swapId = null, closePreview = null, vehicleChoice = null, fromInsp = false }: Props) {
+export default function InspeccionForm({ reservationId, type, vehicleLabel, tenantId, inspectionId, baselinePhotos, baselineLabel = 'Fotos registradas del vehículo', swapId = null, vehicleChoice = null, fromInsp = false }: Props) {
   const searchParams = useSearchParams()
   const router = useRouter()
   const needsVehicle = !!vehicleChoice && !vehicleChoice.chosenId
@@ -77,7 +76,7 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
   const coveredAngles  = new Set(photos.map(p => p.angle))
   const missingAngles  = requiredAngles.filter(a => !coveredAngles.has(a))
   const photosBlocker  =
-    hasBaseline && sameCondition === null ? 'Indica si el vehículo está en el mismo estado que las fotos registradas.'
+    hasBaseline && sameCondition === null ? (isCheckout ? 'Indica si el vehículo está igual que en las fotos.' : 'Indica si el vehículo volvió con los mismos daños.')
     : !needsPhotos ? null
     : missingAngles.length > 0 ? `Faltan fotos: ${missingAngles.map(a => angleLabel(a)).join(', ')}.`
     : photos.length === 0 ? 'Agrega al menos una foto de los cambios detectados.'
@@ -189,10 +188,11 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
           <div className="bg-white border border-gray-200 rounded-xl p-5 space-y-4">
             <div>
               <h2 className="text-sm font-medium text-gray-700 border-b border-gray-100 pb-3">
-                Estado de carrocería registrado
+                {baselineLabel}
               </h2>
               <p className="text-xs text-gray-500 mt-2">
-                Estas son las fotos base del vehículo. Verifica que el estado actual coincida.
+                Las fotos del vehículo se toman una sola vez. Compara el estado actual con estas fotos:
+                si está igual, se reutilizan; si hay daños nuevos, solo se fotografían esos.
               </p>
             </div>
 
@@ -218,7 +218,7 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
             {/* Pregunta de estado */}
             <div className="border border-gray-200 rounded-lg p-4 bg-gray-50">
               <p className="text-sm font-medium text-gray-800 mb-3">
-                ¿El vehículo se encuentra en el mismo estado de carrocería que las fotos registradas?
+                {isCheckout ? '¿El vehículo está igual que en las fotos (mismos daños)?' : '¿El vehículo volvió con los mismos daños?'}
               </p>
               <div className="flex gap-3">
                 <button
@@ -233,7 +233,7 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
                   </svg>
-                  Sí, mismo estado
+                  Sí, mismos daños
                 </button>
                 <button
                   type="button"
@@ -247,7 +247,7 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
                   <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
                   </svg>
-                  No, hay cambios
+                  No, tiene daños nuevos
                 </button>
               </div>
 
@@ -257,7 +257,7 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
                   <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                   </svg>
-                  <p className="text-xs">Estado de carrocería confirmado. No se requieren fotos adicionales.</p>
+                  <p className="text-xs">Se reutilizan estas fotos. No hace falta tomar fotos nuevas.</p>
                 </div>
               )}
 
@@ -267,7 +267,7 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
                   <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
                   </svg>
-                  <p className="text-xs">Documenta los cambios con fotos en la sección de abajo.</p>
+                  <p className="text-xs">Toma fotos solo de los daños nuevos en la sección de abajo.</p>
                 </div>
               )}
             </div>
@@ -279,8 +279,8 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
           <div className="bg-white border border-gray-200 rounded-xl p-5">
             <h2 className="text-sm font-medium text-gray-700 border-b border-gray-100 pb-3 mb-4">
               {sameCondition === false
-                ? 'Fotografías de los cambios detectados'
-                : 'Fotografías del vehículo'}
+                ? 'Fotografías de los daños nuevos'
+                : 'Fotografías del vehículo (se toman una sola vez)'}
             </h2>
             <PhotoUploader
               inspectionId={inspectionId}
@@ -290,9 +290,6 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
             />
           </div>
         )}
-
-        {/* Regreso tardío / sin fecha de retorno: total a cobrar */}
-        {closePreview && <CloseAdjustment preview={closePreview} disabled={pending} />}
 
         {/* Notas */}
         <div className="bg-white border border-gray-200 rounded-xl p-5">
