@@ -9,6 +9,7 @@ import BlacklistWarning from '@/components/dashboard/BlacklistWarning'
 import Link from 'next/link'
 import { calendarHref, type CalendarReturn } from '@/lib/calendarReturn'
 import VehiclePicker from './VehiclePicker'
+import DateTimeField from '@/components/ui/DateTimeField'
 import { OPEN_END_LOCAL, isOpenEnded } from '@/lib/openEnded'
 import { BASE_CURRENCY, fmtUSD, fmtLocal, fmtRate, toLocal, paymentToUSD, type CurrencySettings } from '@/lib/currency'
 import {
@@ -333,6 +334,9 @@ export default function NuevaReservaForm({
   // Idioma en que se imprimirá el contrato (se puede cambiar después en "Preparar contrato")
   const [contractLang, setContractLang] = useState<'es' | 'en'>('es')
   const [cardIns,  setCardIns]  = useState<CardInsurance | null>(null)
+  // Deducible: responsabilidad del cliente si no toma seguro full (no lleva precio ni se suma al total)
+  const [deductibleOn, setDeductibleOn] = useState(false)
+  const [deductibleAmt, setDeductibleAmt] = useState('')
   const [dropoffLines, setDropoffLines] = useState<DropoffDraft[]>([])
   const locked = (key: string) => insuranceLocked(key, waiveAll, cardIns)
 
@@ -385,6 +389,8 @@ export default function NuevaReservaForm({
     if (lr.cashCurrency) setCashCur(lr.cashCurrency)
     if (lr.cardCurrency) setCardCur(lr.cardCurrency)
     setContractLang(lr.contractLang)
+    setDeductibleOn(lr.deductible != null)
+    setDeductibleAmt(lr.deductible != null ? String(lr.deductible) : '')
     setLastRentalPrompt(false)
   }
 
@@ -484,6 +490,7 @@ export default function NuevaReservaForm({
         <input type="hidden" name="daily_rate"     value={dailyRate} />
         <input type="hidden" name="price_breakdown" value={rentalDays > 0 ? JSON.stringify(breakdown) : ''} />
         <input type="hidden" name="contract_lang" value={contractLang} />
+        <input type="hidden" name="insurance_deductible" value={deductibleOn ? deductibleAmt : ''} />
         {/* Abonos: solo se mandan si su método de pago está activado */}
         <input type="hidden" name="cash_payment" value={payEfectivo ? abonoEfectivo : ''} />
         <input type="hidden" name="card_payment" value={payTarjeta ? abonoTarjeta : ''} />
@@ -768,8 +775,9 @@ export default function NuevaReservaForm({
                 <h2 className="text-sm font-semibold text-gray-800">Datos de la Renta</h2>
                 <div>
                   <label className="block text-xs font-medium text-gray-600 mb-1">Fecha de Salida <span className="text-red-500">*</span></label>
-                  <input type="datetime-local" name="start_date" value={startDate}
-                    onChange={e => handleDateChange(e.target.value, '')} disabled={pending} className={inputCls} />
+                  <DateTimeField name="start_date" value={startDate} disabled={pending}
+                    invalid={!!dateRangeError}
+                    onChange={v => (v ? handleDateChange(v, '') : setStartDate(''))} />
                   {showServerDateErrors && state.fieldErrors?.start_date && <p className="mt-1 text-xs text-red-600">{state.fieldErrors.start_date[0]}</p>}
                 </div>
                 <div>
@@ -791,8 +799,9 @@ export default function NuevaReservaForm({
                       </p>
                     </>
                   ) : (
-                    <input type="datetime-local" name="end_date" value={endDate}
-                      onChange={e => handleDateChange('', e.target.value)} disabled={pending} className={inputCls} />
+                    <DateTimeField name="end_date" value={endDate} disabled={pending}
+                      invalid={!!dateRangeError}
+                      onChange={v => (v ? handleDateChange('', v) : setEndDate(''))} />
                   )}
                   {dateRangeError
                     ? <p className="mt-1 text-xs text-red-600">{dateRangeError}</p>
@@ -872,7 +881,7 @@ export default function NuevaReservaForm({
               </Link>
               <button
                 type="submit"
-                disabled={pending || isBlacklisted || (!selectedClient && !cName.trim()) || (cPhone.length > 0 && cPhone.length < PHONE_MIN) || !(parseFloat(dailyRate) > 0) || !!dateRangeError}
+                disabled={pending || isBlacklisted || (!selectedClient && !cName.trim()) || (cPhone.length > 0 && cPhone.length < PHONE_MIN) || !(parseFloat(dailyRate) > 0) || !!dateRangeError || (deductibleOn && !(parseFloat(deductibleAmt) > 0))}
                 className="flex-1 flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium py-2.5 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {pending ? (
@@ -930,6 +939,30 @@ export default function NuevaReservaForm({
                   </div>
                 ))}
                 {declined.length > 0 && <DeclinedInsurancesList compact items={declined} />}
+
+                {/* Deducible: responsabilidad del cliente en caso de daño (no se cobra; se imprime en el contrato) */}
+                <div className="pt-1">
+                  <label className="flex items-center gap-2 cursor-pointer group py-1">
+                    <input type="checkbox" checked={deductibleOn} disabled={pending}
+                      onChange={e => setDeductibleOn(e.target.checked)}
+                      className="rounded accent-blue-600 flex-shrink-0" />
+                    <span className="text-xs font-medium text-gray-800 group-hover:text-gray-900 flex-1">Deducible</span>
+                  </label>
+                  {deductibleOn && (
+                    <div className="ml-5 mb-1 space-y-1">
+                      <div className="flex items-center gap-1">
+                        <span className="text-[10px] text-gray-400">US$</span>
+                        <input type="text" inputMode="decimal" placeholder="0.00" value={deductibleAmt} disabled={pending}
+                          onChange={e => { const v = e.target.value; if (v === '' || /^\d{0,7}(\.\d{0,2})?$/.test(v)) setDeductibleAmt(v) }}
+                          className="w-24 px-2 py-0.5 text-xs border border-blue-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500" />
+                      </div>
+                      <p className="text-[10px] text-gray-500 leading-snug">
+                        Lo que el cliente paga en caso de daño al vehículo. No se suma al total; se imprime en el contrato.
+                      </p>
+                      {state.fieldErrors?.insurance_deductible && <p className="text-[10px] text-red-600">{state.fieldErrors.insurance_deductible[0]}</p>}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="border-t border-gray-100 pt-2.5 space-y-1.5 mb-3">

@@ -1,6 +1,7 @@
 'use client'
 
 import { useRef, useState, useTransition } from 'react'
+import DateTimeField from '@/components/ui/DateTimeField'
 import { createBlock } from './actions'
 
 interface Vehicle {
@@ -23,6 +24,8 @@ export default function BlockForm({ vehicles }: { vehicles: Vehicle[] }) {
   const [pending, startTransition] = useTransition()
   const [error, setError] = useState('')
   const [success, setSuccess] = useState(false)
+  // Para vaciar también los campos de fecha/hora al guardar
+  const [resetKey, setResetKey] = useState(0)
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
@@ -35,6 +38,7 @@ export default function BlockForm({ vehicles }: { vehicles: Vehicle[] }) {
       else {
         setSuccess(true)
         formRef.current?.reset()
+        setResetKey(k => k + 1)
       }
     })
   }
@@ -75,21 +79,11 @@ export default function BlockForm({ vehicles }: { vehicles: Vehicle[] }) {
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label className="block text-xs font-medium text-gray-600 mb-1">Desde *</label>
-          <input
-            type="datetime-local"
-            name="start_date"
-            required
-            className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
+          <DateTimeField key={`s${resetKey}`} name="start_date" required />
         </div>
         <div>
           <label className="block text-xs font-medium text-gray-600 mb-1">Hasta *</label>
-          <input
-            type="datetime-local"
-            name="end_date"
-            required
-            className="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
+          <DateTimeField key={`e${resetKey}`} name="end_date" required />
         </div>
       </div>
 

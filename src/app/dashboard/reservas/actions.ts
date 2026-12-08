@@ -53,6 +53,9 @@ const ReservationSchema = z.object({
   insurance_tw_price:     z.string().optional(),
   insurance_at_accepted:  z.string().optional(),
   insurance_at_price:     z.string().optional(),
+  // Deducible: responsabilidad del cliente en caso de daño (no se suma al total)
+  insurance_deductible:   z.string().optional()
+    .refine(v => !v || /^\d+(\.\d{1,2})?$/.test(v), 'El deducible debe ser un monto válido'),
 })
 
 // Datos del cliente editados desde el formulario de reserva (se sincronizan con la tabla clients)
@@ -138,6 +141,8 @@ export interface LastRental {
   days: number
   vehicle: { id: string; brand: string; model: string; year: number; color: string; plates: string; daily_rate: number | null } | null
   dailyRate: number | null
+  /** Deducible del seguro (responsabilidad del cliente) */
+  deductible: number | null
   checked: Record<string, boolean>
   prices: Record<string, number>
   otros: { label: string; price: number; checked: boolean } | null
@@ -159,7 +164,7 @@ export async function getLastRentalForClient(clientId: string): Promise<LastRent
   // La más reciente que no se canceló
   const { data: r } = await ctx.supabase
     .from('reservations')
-    .select(`id, number, origin, start_date, end_date, total_amount, daily_rate, payment_method,
+    .select(`id, number, origin, start_date, end_date, total_amount, daily_rate, payment_method, insurance_deductible,
       cash_payment_currency, card_payment_currency, ${BREAKDOWN_SELECT},
       vehicles ( id, brand, model, year, color, plates, daily_rate )`)
     .eq('tenant_id', ctx.tenantId)
@@ -182,6 +187,7 @@ export async function getLastRentalForClient(clientId: string): Promise<LastRent
   const items = breakdown.lines.filter(l => l.checked && l.group !== 'dropoff').map(l => l.label)
   if (breakdown.waive_all) items.unshift('Declinó todos los seguros')
   if (breakdown.card_insurance) items.unshift(`Seguro de tarjeta ${CARD_INSURANCES[breakdown.card_insurance]}`)
+  if (row.insurance_deductible != null) items.push(`Deducible US$${Number(row.insurance_deductible).toFixed(2)}`)
   for (const d of sel.dropoffs ?? []) items.push(`Drop off: ${d.label}`)
 
   return {
@@ -193,6 +199,7 @@ export async function getLastRentalForClient(clientId: string): Promise<LastRent
     days: openEnded ? 1 : Math.max(1, rentalDaysBetween(row.start_date, row.end_date)),
     vehicle: v ? { ...v, daily_rate: v.daily_rate != null ? Number(v.daily_rate) : null } : null,
     dailyRate: row.daily_rate != null ? Number(row.daily_rate) : (breakdown.daily_rate || null),
+    deductible: row.insurance_deductible != null ? Number(row.insurance_deductible) : null,
     checked: sel.checked,
     prices: sel.prices,
     otros: sel.otros ?? null,
@@ -569,6 +576,7 @@ export async function createReservation(
       insurance_tw_price:     toPrice(insurance_tw_price),
       insurance_at_accepted:  toBool(insurance_at_accepted),
       insurance_at_price:     toPrice(insurance_at_price),
+      insurance_deductible:   toPrice(formData.get('insurance_deductible')?.toString()),
       ...(breakdown ? insuranceColumns(breakdown) : {}),
       created_by:   ctx.user.id,
       updated_at:   new Date().toISOString(),

@@ -78,10 +78,7 @@ export async function createVehicle(
   const parsed = VehicleSchema.safeParse(Object.fromEntries(formData))
   if (!parsed.success) return { fieldErrors: parsed.error.flatten().fieldErrors, values }
 
-  // daily_rate es obligatorio al crear
-  if (!parsed.data.daily_rate) {
-    return { fieldErrors: { daily_rate: ['La tarifa diaria es obligatoria.'] }, values }
-  }
+  // La tarifa del vehículo es opcional: se escribe en cada renta (o en Configuración → Tarifas por vehículo)
 
   const tenantId = await getTenantId()
   if (!tenantId) return { error: 'No autorizado', values }
@@ -106,7 +103,7 @@ export async function createVehicle(
   const { error } = await supabase.from('vehicles').insert({
     ...parsed.data,
     tenant_id:         tenantId,
-    daily_rate:        parsed.data.daily_rate,
+    daily_rate:        parsed.data.daily_rate ?? null,
     updated_at:        new Date().toISOString(),
     vin:               parsed.data.vin || null,
     insurance_policy:  parsed.data.insurance_policy || null,
@@ -278,7 +275,7 @@ const ImportRowSchema = z.object({
     .min(5).max(20)
     .regex(/^[A-Za-z0-9\-\*]+$/)
     .transform(v => v.toUpperCase()),
-  daily_rate:       z.coerce.number().positive(),
+  daily_rate:       z.preprocess(v => (v === '' || v == null ? undefined : v), z.coerce.number().positive().optional()),
   vin:              z.string().max(17).optional(),
   insurance_policy: z.string().max(100).optional(),
   insurance_expiry: z.string().optional(),
@@ -308,7 +305,7 @@ export async function importVehicles(rows: Record<string, string>[]) {
     const raw = rows[i]
 
     // Saltar filas donde falte cualquier campo obligatorio (incluye filas de notas/advertencias del template)
-    const requiredEmpty = !raw.brand || !raw.model || !raw.color || !raw.plates || !raw.year || !raw.daily_rate
+    const requiredEmpty = !raw.brand || !raw.model || !raw.color || !raw.plates || !raw.year
     if (requiredEmpty) { skipped++; continue }
 
     // Saltar la fila de ejemplo de la plantilla
@@ -341,7 +338,7 @@ export async function importVehicles(rows: Record<string, string>[]) {
       year:             d.year,
       color:            d.color,
       plates:           d.plates,
-      daily_rate:       d.daily_rate,
+      daily_rate:       d.daily_rate ?? null,
       vin:              d.vin || null,
       insurance_policy: d.insurance_policy || null,
       insurance_expiry: d.insurance_expiry || null,

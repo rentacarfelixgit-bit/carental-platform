@@ -83,7 +83,7 @@ export default function InspeccionForm({ reservationId, type, vehicleLabel, tena
     : null
 
   return (
-    <div className="p-6 max-w-2xl mx-auto">
+    <div className="p-6 max-w-4xl mx-auto">
       <div className="mb-6">
         <Link
           href={backHref}

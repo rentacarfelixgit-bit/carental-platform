@@ -1,10 +1,12 @@
 'use client'
 
 // src/app/dashboard/reservas/[id]/inspecciones/[type]/DamageMap.tsx
-// Diagrama SVG interactivo de un vehículo visto desde arriba.
-// El usuario hace clic para marcar puntos de daño.
+// Hoja de inspección con las 5 vistas del vehículo (public/inspeccion/*.webp).
+// El usuario elige el tipo de daño y hace clic sobre la vista para marcarlo.
+// Cada punto guarda la vista como `zone` y la posición (x_pct, y_pct) relativa a esa imagen.
 
-import { useState, useRef } from 'react'
+import { useState } from 'react'
+import Image from 'next/image'
 
 export type VehicleZone = 'front' | 'rear' | 'left' | 'right' | 'top' | 'interior'
 export type DamageSeverity = 'scratch' | 'dent' | 'crack' | 'missing' | 'other'
@@ -34,22 +36,23 @@ const SEVERITY_COLORS: Record<DamageSeverity, string> = {
   other:   '#6b7280',
 }
 
-function detectZone(xPct: number, yPct: number): VehicleZone {
-  if (yPct < 22)                          return 'front'
-  if (yPct > 78)                          return 'rear'
-  if (xPct < 20)                          return 'left'
-  if (xPct > 80)                          return 'right'
-  if (yPct > 30 && yPct < 70 && xPct > 25 && xPct < 75) return 'interior'
-  return 'top'
+const ZONE_LABELS: Record<VehicleZone, string> = {
+  front:    'Frente',
+  rear:     'Trasera',
+  left:     'Lado izquierdo',
+  right:    'Lado derecho',
+  top:      'Arriba (techo/cofre)',
+  interior: 'Interior',
 }
 
-const ZONE_LABELS: Record<VehicleZone, string> = {
-  front:    'Frontal',
-  rear:     'Trasera',
-  left:     'Lateral izq.',
-  right:    'Lateral der.',
-  top:      'Techo/capó',
-  interior: 'Interior',
+type View = { zone: VehicleZone; src: string; w: number; h: number }
+
+const VIEWS: Record<'right' | 'left' | 'rear' | 'front' | 'top', View> = {
+  right: { zone: 'right', src: '/inspeccion/derecha.webp',   w: 1200, h: 470 },
+  left:  { zone: 'left',  src: '/inspeccion/izquierda.webp', w: 1200, h: 462 },
+  rear:  { zone: 'rear',  src: '/inspeccion/trasera.webp',   w: 1200, h: 1034 },
+  front: { zone: 'front', src: '/inspeccion/frente.webp',    w: 1200, h: 976 },
+  top:   { zone: 'top',   src: '/inspeccion/arriba.webp',    w: 573,  h: 1200 },
 }
 
 interface Props {
@@ -57,53 +60,75 @@ interface Props {
 }
 
 export default function DamageMap({ onChange }: Props) {
-  const [points, setPoints]       = useState<DamagePoint[]>([])
+  const [points, setPoints] = useState<DamagePoint[]>([])
   const [activeSeverity, setActiveSeverity] = useState<DamageSeverity>('scratch')
-  const svgRef = useRef<SVGSVGElement>(null)
 
-  function handleSvgClick(e: React.MouseEvent<SVGSVGElement>) {
-    const svg = svgRef.current
-    if (!svg) return
-
-    const rect = svg.getBoundingClientRect()
-    const xPct = ((e.clientX - rect.left) / rect.width)  * 100
-    const yPct = ((e.clientY - rect.top)  / rect.height) * 100
-
-    const newPoint: DamagePoint = {
-      id:          crypto.randomUUID(),
-      x_pct:       Math.round(xPct * 10) / 10,
-      y_pct:       Math.round(yPct * 10) / 10,
-      zone:        detectZone(xPct, yPct),
-      severity:    activeSeverity,
-      description: '',
-    }
-
-    const updated = [...points, newPoint]
+  function commit(updated: DamagePoint[]) {
     setPoints(updated)
     onChange(updated)
   }
 
-  function removePoint(id: string) {
-    const updated = points.filter(p => p.id !== id)
-    setPoints(updated)
-    onChange(updated)
+  function addPoint(zone: VehicleZone, e: React.MouseEvent<HTMLDivElement>) {
+    const rect = e.currentTarget.getBoundingClientRect()
+    const xPct = ((e.clientX - rect.left) / rect.width) * 100
+    const yPct = ((e.clientY - rect.top) / rect.height) * 100
+    if (xPct < 0 || xPct > 100 || yPct < 0 || yPct > 100) return
+    commit([
+      ...points,
+      {
+        id:          crypto.randomUUID(),
+        x_pct:       Math.round(xPct * 10) / 10,
+        y_pct:       Math.round(yPct * 10) / 10,
+        zone,
+        severity:    activeSeverity,
+        description: '',
+      },
+    ])
   }
 
-  function updatePointDescription(id: string, description: string) {
-    const updated = points.map(p => p.id === id ? { ...p, description } : p)
-    setPoints(updated)
-    onChange(updated)
-  }
+  const removePoint = (id: string) => commit(points.filter(p => p.id !== id))
+  const updatePoint = (id: string, patch: Partial<DamagePoint>) =>
+    commit(points.map(p => (p.id === id ? { ...p, ...patch } : p)))
 
-  function updatePointSeverity(id: string, severity: DamageSeverity) {
-    const updated = points.map(p => p.id === id ? { ...p, severity } : p)
-    setPoints(updated)
-    onChange(updated)
+  function renderView(view: View) {
+    return (
+      <div
+        role="button"
+        tabIndex={-1}
+        aria-label={`Marcar daño en ${ZONE_LABELS[view.zone]}`}
+        onClick={e => addPoint(view.zone, e)}
+        className="relative w-full cursor-crosshair select-none"
+      >
+        <Image
+          src={view.src}
+          alt={ZONE_LABELS[view.zone]}
+          width={view.w}
+          height={view.h}
+          draggable={false}
+          className="w-full h-auto pointer-events-none"
+          priority
+        />
+        {points.map((p, i) =>
+          p.zone !== view.zone ? null : (
+            <button
+              key={p.id}
+              type="button"
+              title={`${i + 1}. ${SEVERITY_LABELS[p.severity]} — clic para quitar`}
+              onClick={e => { e.stopPropagation(); removePoint(p.id) }}
+              className="absolute -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full border-2 border-white shadow flex items-center justify-center text-[11px] font-bold text-white"
+              style={{ left: `${p.x_pct}%`, top: `${p.y_pct}%`, backgroundColor: SEVERITY_COLORS[p.severity] }}
+            >
+              {i + 1}
+            </button>
+          ),
+        )}
+      </div>
+    )
   }
 
   return (
     <div className="space-y-4">
-      {/* Selector de severidad activa */}
+      {/* Tipo de daño activo */}
       <div>
         <p className="text-xs font-medium text-gray-500 mb-2">Tipo de daño a marcar</p>
         <div className="flex flex-wrap gap-2">
@@ -112,90 +137,48 @@ export default function DamageMap({ onChange }: Props) {
               key={sev}
               type="button"
               onClick={() => setActiveSeverity(sev)}
-              className={`text-xs px-3 py-1.5 rounded-lg border transition-colors ${
-                activeSeverity === sev
-                  ? 'text-white border-transparent'
-                  : 'border-gray-200 text-gray-600 hover:bg-gray-50'
+              className={`text-xs px-3 py-1.5 rounded-lg border transition-colors flex items-center gap-1.5 ${
+                activeSeverity === sev ? 'text-white border-transparent' : 'border-gray-200 text-gray-600 hover:bg-gray-50'
               }`}
               style={activeSeverity === sev ? { backgroundColor: SEVERITY_COLORS[sev] } : {}}
             >
+              {activeSeverity !== sev && (
+                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: SEVERITY_COLORS[sev] }} />
+              )}
               {label}
             </button>
           ))}
         </div>
       </div>
 
-      {/* Diagrama SVG */}
-      <div className="relative">
-        <p className="text-xs text-gray-400 mb-2 text-center">Haz clic en el diagrama para marcar daños</p>
-        <svg
-          ref={svgRef}
-          viewBox="0 0 200 400"
-          onClick={handleSvgClick}
-          className="w-full max-w-[220px] mx-auto block cursor-crosshair border border-gray-200 rounded-xl bg-gray-50"
-        >
-          {/* Sombra vehículo */}
-          <ellipse cx="100" cy="200" rx="72" ry="170" fill="#e5e7eb" />
-
-          {/* Carrocería principal */}
-          <rect x="35" y="60" width="130" height="280" rx="40" fill="#d1d5db" stroke="#9ca3af" strokeWidth="2" />
-
-          {/* Capó */}
-          <ellipse cx="100" cy="90" rx="55" ry="35" fill="#e9eaeb" stroke="#9ca3af" strokeWidth="1.5" />
-          {/* Parabrisas delantero */}
-          <ellipse cx="100" cy="130" rx="48" ry="22" fill="#bfdbfe" opacity="0.7" stroke="#9ca3af" strokeWidth="1" />
-
-          {/* Techo */}
-          <rect x="52" y="148" width="96" height="104" rx="8" fill="#c8cacf" stroke="#9ca3af" strokeWidth="1" />
-
-          {/* Parabrisas trasero */}
-          <ellipse cx="100" cy="270" rx="48" ry="22" fill="#bfdbfe" opacity="0.7" stroke="#9ca3af" strokeWidth="1" />
-          {/* Maletero */}
-          <ellipse cx="100" cy="310" rx="55" ry="35" fill="#e9eaeb" stroke="#9ca3af" strokeWidth="1.5" />
-
-          {/* Ruedas */}
-          <rect x="22" y="80"  width="18" height="38" rx="5" fill="#374151" />
-          <rect x="160" y="80"  width="18" height="38" rx="5" fill="#374151" />
-          <rect x="22" y="282" width="18" height="38" rx="5" fill="#374151" />
-          <rect x="160" y="282" width="18" height="38" rx="5" fill="#374151" />
-
-          {/* Etiquetas de zona (sutiles) */}
-          <text x="100" y="32"  textAnchor="middle" fontSize="9" fill="#9ca3af">Frontal</text>
-          <text x="100" y="388" textAnchor="middle" fontSize="9" fill="#9ca3af">Trasera</text>
-          <text x="8"   y="205" textAnchor="middle" fontSize="9" fill="#9ca3af" transform="rotate(-90,8,205)">Izq.</text>
-          <text x="193" y="205" textAnchor="middle" fontSize="9" fill="#9ca3af" transform="rotate(90,193,205)">Der.</text>
-
-          {/* Puntos de daño marcados */}
-          {points.map((p, i) => (
-            <g key={p.id}>
-              <circle
-                cx={p.x_pct * 2}
-                cy={p.y_pct * 4}
-                r="9"
-                fill={SEVERITY_COLORS[p.severity]}
-                opacity="0.9"
-                stroke="white"
-                strokeWidth="1.5"
-              />
-              <text
-                x={p.x_pct * 2}
-                y={p.y_pct * 4 + 4}
-                textAnchor="middle"
-                fontSize="8"
-                fontWeight="bold"
-                fill="white"
-              >
-                {i + 1}
-              </text>
-            </g>
-          ))}
-        </svg>
+      {/* Hoja de inspección: laterales | trasera/frente | arriba */}
+      <div>
+        <p className="text-xs text-gray-400 mb-2 text-center">
+          Haz clic sobre el vehículo para marcar el daño · clic en un punto para quitarlo
+        </p>
+        <div className="border border-gray-200 rounded-xl bg-white p-3">
+          <div className="grid grid-cols-2 sm:grid-cols-[2.2fr_1fr_0.75fr] gap-3 items-center">
+            <div className="col-span-2 sm:col-span-1 flex flex-col gap-4 sm:border-r sm:border-gray-200 sm:pr-3">
+              {renderView(VIEWS.right)}
+              {renderView(VIEWS.left)}
+            </div>
+            <div className="flex flex-col gap-4 sm:border-r sm:border-gray-200 sm:pr-3">
+              {renderView(VIEWS.rear)}
+              {renderView(VIEWS.front)}
+            </div>
+            <div className="flex items-center justify-center">
+              <div className="w-full max-w-[180px] sm:max-w-none">{renderView(VIEWS.top)}</div>
+            </div>
+          </div>
+        </div>
       </div>
 
       {/* Lista de puntos marcados */}
       {points.length > 0 && (
         <div className="space-y-2">
-          <p className="text-xs font-medium text-gray-500">{points.length} punto{points.length !== 1 ? 's' : ''} de daño</p>
+          <p className="text-xs font-medium text-gray-500">
+            {points.length} punto{points.length !== 1 ? 's' : ''} de daño
+          </p>
           {points.map((p, i) => (
             <div key={p.id} className="p-3 bg-gray-50 border border-gray-200 rounded-lg space-y-2">
               <div className="flex items-center justify-between">
@@ -208,18 +191,14 @@ export default function DamageMap({ onChange }: Props) {
                   </span>
                   <span className="text-xs text-gray-600">{ZONE_LABELS[p.zone]}</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => removePoint(p.id)}
-                  className="text-xs text-red-400 hover:text-red-600"
-                >
+                <button type="button" onClick={() => removePoint(p.id)} className="text-xs text-red-400 hover:text-red-600">
                   Eliminar
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <select
                   value={p.severity}
-                  onChange={e => updatePointSeverity(p.id, e.target.value as DamageSeverity)}
+                  onChange={e => updatePoint(p.id, { severity: e.target.value as DamageSeverity })}
                   className="text-xs px-2 py-1 border border-gray-300 rounded-lg bg-white"
                 >
                   {(Object.entries(SEVERITY_LABELS) as [DamageSeverity, string][]).map(([sev, label]) => (
@@ -230,7 +209,7 @@ export default function DamageMap({ onChange }: Props) {
                   type="text"
                   placeholder="Descripción (opcional)"
                   value={p.description}
-                  onChange={e => updatePointDescription(p.id, e.target.value)}
+                  onChange={e => updatePoint(p.id, { description: e.target.value })}
                   className="text-xs px-2 py-1 border border-gray-300 rounded-lg"
                 />
               </div>

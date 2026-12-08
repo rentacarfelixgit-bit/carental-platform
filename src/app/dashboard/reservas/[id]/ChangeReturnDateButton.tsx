@@ -4,6 +4,7 @@
 // Extender o adelantar el regreso: muestra días y total sugerido (editable con motivo)
 // y avisa si el vehículo ya está apartado en las nuevas fechas.
 
+import DateTimeField from '@/components/ui/DateTimeField'
 import { useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { previewReturnDateChange, changeReturnDate, type ReturnDatePreview } from '../actions'
@@ -112,7 +113,7 @@ export default function ChangeReturnDateButton({ reservationId, endDate, kindLab
                 </div>
                 <div>
                   <label htmlFor="crd-new" className="block text-xs font-medium text-gray-600 mb-1">Nuevo regreso *</label>
-                  <input id="crd-new" type="datetime-local" value={newEnd} onChange={e => onDateChange(e.target.value)} disabled={saving} className={inputCls} />
+                  <DateTimeField id="crd-new" value={newEnd} onChange={onDateChange} disabled={saving} />
                 </div>
               </div>
 
