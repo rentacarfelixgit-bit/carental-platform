@@ -11,6 +11,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { isOpenEnded } from './openEnded'
+import { tenantWallNow } from './wallClock'
 import {
   parseBreakdown, computeBreakdown, selectionFromBreakdown, catalogFromBreakdown, rentalDaysBetween, insuranceColumns,
 } from './reservationPrices'
@@ -148,13 +149,15 @@ export function closeChoiceError(p: ClosePreview, choice: CloseChoice): string |
 export async function applyCloseAdjustment(
   supabase: SupabaseClient, tenantId: string, userId: string, reservationId: string,
   choice: CloseChoice = {},
+  /** Hora de regreso (hora de reloj del negocio). Por defecto, ahora. */
+  returnedAt?: Date,
 ): Promise<{ adjusted: boolean; error?: string }> {
   const { data: r } = await supabase.from('reservations')
     .select('id, start_date, end_date, total_amount, daily_rate, price_breakdown')
     .eq('id', reservationId).eq('tenant_id', tenantId).single()
   if (!r) return { adjusted: false, error: 'Renta no encontrada' }
 
-  const p = previewClose(r as CloseRow)
+  const p = previewClose(r as CloseRow, returnedAt ?? await tenantWallNow(supabase, tenantId))
   if (!p.needsAdjust) return { adjusted: false }
   const choiceErr = closeChoiceError(p, choice)
   if (choiceErr) return { adjusted: false, error: choiceErr }

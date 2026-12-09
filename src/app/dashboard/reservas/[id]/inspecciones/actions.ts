@@ -8,7 +8,7 @@ import { redirect } from 'next/navigation'
 import { z } from 'zod'
 import { REQUIRED_INSPECTION_ANGLES, PHOTO_ANGLES, angleLabel } from '@/lib/photoAngles'
 import { finalizeVehicleSwapIfComplete } from '@/lib/vehicleSwapFinalize'
-import { applyCloseAdjustment, type CloseRow } from '@/lib/rentalClose'
+import type { CloseRow } from '@/lib/rentalClose'
 import { assignVehicleToRental } from '@/lib/vehicleAvailability'
 import { checkReturnAllowed } from '@/lib/returnGate'
 import { loadBaselineSet } from '@/lib/inspectionBaseline'
@@ -87,7 +87,6 @@ const INSPECTION_STATUS_SYNC: Record<string, {
   vehicleStatus: string
 }> = {
   checkout: { reservationStatus: 'active',    vehicleStatus: 'in_use'    },
-  checkin:  { reservationStatus: 'completed', vehicleStatus: 'available' },
 }
 
 export async function createInspection(
@@ -264,13 +263,8 @@ export async function createInspection(
     redirect(finished ? `/dashboard/reservas/${reservationId}?cambio=ok` : `/dashboard/reservas/${reservationId}/cambio-vehiculo`)
   }
 
-  // ── Cierre automático (en la inspección ya no se pregunta el cobro) ──
-  // Fecha de regreso = la real. Sin fecha de retorno o tardío: días reales (4 h de tolerancia).
-  // Adelantado: se cobra lo pactado. Queda en el historial de la renta.
-  if (parsed.data.type === 'checkin') {
-    const adj = await applyCloseAdjustment(ctx.supabase, ctx.tenantId, ctx.user.id, reservationId, { earlyMode: 'full' })
-    if (adj.error) return { error: `La inspección se guardó, pero no se pudo ajustar el total: ${adj.error}` }
-  }
+  // La inspección de regreso solo RECIBE el vehículo: el contrato sigue abierto ("En uso") hasta que
+  // en la oficina se presione "Cerrar contrato" (ahí se ajustan fecha real y total).
 
   // ── Auto-sync de estados ─────────────────────────────────────────────────────
   const sync = INSPECTION_STATUS_SYNC[parsed.data.type]

@@ -108,7 +108,7 @@ export default async function ContratoPrintPage({ params, searchParams }: Props)
 
   // Tenant info (nombre de empresa)
   const { data: tenant } = await supabase
-    .from('tenants').select('name, settings').eq('id', profile.tenant_id).single()
+    .from('tenants').select('name, settings, timezone').eq('id', profile.tenant_id).single()
 
   // Reserva
   const contractQuery = (cols: string) => supabase.from('reservations').select(cols)
@@ -182,11 +182,6 @@ export default async function ContratoPrintPage({ params, searchParams }: Props)
     id: string; extra_type: string; description: string | null
   }[]
 
-  const { data: checkout } = await supabase
-    .from('inspections').select('odometer, fuel_level, notes')
-    .eq('reservation_id', id).eq('type', 'checkout').is('swap_id', null)
-    .order('created_at', { ascending: false }).limit(1).maybeSingle()
-
   const nights = Math.ceil(
     (new Date(effectiveEnd(reservation.start_date, reservation.end_date)).getTime() - new Date(reservation.start_date).getTime()) / 86400000
   )
@@ -210,7 +205,7 @@ export default async function ContratoPrintPage({ params, searchParams }: Props)
       .from('reservation_vehicle_swaps')
       .select(`id, reason, keep_price, swap_at, completed_at, days_used, days_remaining, old_total, new_total, notes,
         from_vehicle:vehicles!reservation_vehicle_swaps_from_vehicle_id_fkey ( brand, model, plates ),
-        to_vehicle:vehicles!reservation_vehicle_swaps_to_vehicle_id_fkey ( brand, model, plates ),
+        to_vehicle:vehicles!reservation_vehicle_swaps_to_vehicle_id_fkey ( brand, model, plates, color ),
         creator:users!reservation_vehicle_swaps_created_by_fkey ( full_name ),
         inspections ( type, odometer, fuel_level )`)
       .eq('reservation_id', id)
@@ -230,6 +225,14 @@ export default async function ContratoPrintPage({ params, searchParams }: Props)
     const o = (Array.isArray(v) ? v[0] : v) as { brand: string; model: string; plates: string } | null
     return o ? `${o.brand} ${o.model} · ${o.plates}` : '—'
   }
+  // Cambio de vehículo: los campos de "vehículo de reemplazo" solo se imprimen si hubo uno (se usa el último)
+  const lastSwap = (annexSwaps ?? []).at(-1) ?? null
+  const replVeh = lastSwap
+    ? ((Array.isArray(lastSwap.to_vehicle) ? lastSwap.to_vehicle[0] : lastSwap.to_vehicle) as { brand: string; model: string; plates: string; color?: string | null } | null)
+    : null
+  const replKm = lastSwap
+    ? ((lastSwap.inspections ?? []) as { type: string; odometer: number }[]).find(i => i.type === 'checkout')?.odometer
+    : undefined
   // Todos los montos en US$; la moneda local solo en la tasa y el total final
   const fmtMoney = (n: number) => fmtUSD(n)
   const fmtDT = (d: string) => new Date(d).toLocaleString('es-DO', { dateStyle: 'short', timeStyle: 'short' })
@@ -288,6 +291,14 @@ export default async function ContratoPrintPage({ params, searchParams }: Props)
   const ctD2Tel = spD2Tel || reservation.additional_driver2_phone   || ''
   const ctEdad  = spEdad  || (reservation.driver_age != null ? String(reservation.driver_age) : '')
   const ctPets  = spMascotas || !!reservation.client_has_pets
+  const petsBox = (
+    <div style={{ fontSize: 7.5, display:'flex', alignItems:'center', gap:4 }}>
+      <span className="box" style={{ background: ctPets ? '#000' : '#fff', display:'inline-flex', alignItems:'center', justifyContent:'center', color:'#fff', fontSize:6, fontWeight:900 }}>
+        {ctPets ? '✓' : ''}
+      </span>
+      <span>{L.pets}</span>
+    </div>
+  )
 
   // Hojas adicionales: carta de declinación, seguro de tarjeta y términos y condiciones
   const cardIns = bd.card_insurance ?? null
@@ -535,34 +546,37 @@ export default async function ContratoPrintPage({ params, searchParams }: Props)
                       <Field label={L.plate} value={vehicle?.plates} />
                       <Field label={L.color} value={vehicle?.color} />
                     </div>
-                    <Field label={L.kmOut} value={checkout?.odometer} />
                     <Field label={L.dateOut} value={fmt(reservation.start_date)} />
                     <Field label={L.dateIn} value={isOpenEnded(reservation.end_date) ? L.openEnded : fmt(reservation.end_date)} />
-                    <div className="grid2">
-                      <Field label={L.sameCondition} value="" />
-                      <Field label={L.driverAge} value={ctEdad} />
-                    </div>
-                    <div className="grid2">
-                      <Field label={L.replMake} value="" />
-                      <Field label={L.replModel} value="" />
-                    </div>
-                    <div className="grid2">
-                      <Field label={L.replPlate} value="" />
-                      <Field label={L.replColor} value="" />
-                    </div>
-                    <div className="grid2">
-                      <Field label={L.replKmOut} value="" />
-                      <Field label={L.replDateOut} value="" />
-                    </div>
-                    <div className="grid2">
-                      <Field label={L.replDateIn} value="" />
-                      <div style={{ fontSize: 7.5, display:'flex', alignItems:'center', gap:4 }}>
-                        <span className="box" style={{ background: ctPets ? '#000' : '#fff', display:'inline-flex', alignItems:'center', justifyContent:'center', color:'#fff', fontSize:6, fontWeight:900 }}>
-                          {ctPets ? '✓' : ''}
-                        </span>
-                        <span>{L.pets}</span>
+                    {lastSwap ? (
+                      <>
+                        <div className="grid2">
+                          <Field label={L.sameCondition} value="" />
+                          <Field label={L.driverAge} value={ctEdad} />
+                        </div>
+                        <div className="grid2">
+                          <Field label={L.replMake} value={replVeh?.brand ?? ''} />
+                          <Field label={L.replModel} value={replVeh?.model ?? ''} />
+                        </div>
+                        <div className="grid2">
+                          <Field label={L.replPlate} value={replVeh?.plates ?? ''} />
+                          <Field label={L.replColor} value={replVeh?.color ?? ''} />
+                        </div>
+                        <div className="grid2">
+                          <Field label={L.replKmOut} value={replKm != null ? replKm.toLocaleString() : ''} />
+                          <Field label={L.replDateOut} value={new Date(lastSwap.completed_at ?? lastSwap.swap_at).toLocaleString('es-DO', { timeZone: (tenant?.timezone as string | undefined) ?? 'UTC', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })} />
+                        </div>
+                        <div className="grid2">
+                          <Field label={L.replDateIn} value="" />
+                          {petsBox}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="grid2">
+                        <Field label={L.driverAge} value={ctEdad} />
+                        {petsBox}
                       </div>
-                    </div>
+                    )}
 
                     {/* Tabla de seguros */}
                     <div style={{ marginTop: 3 }}>

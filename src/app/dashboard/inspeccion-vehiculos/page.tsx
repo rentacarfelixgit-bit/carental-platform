@@ -15,6 +15,8 @@ import { rentalFolio } from '@/lib/rentalLabels'
 import { isOpenEnded } from '@/lib/openEnded'
 import { canHandleVehicles, homeForRole, isLimitedRole } from '@/lib/roles'
 import { returnWindow, outOfDateReason } from '@/lib/returnWindow'
+import { wallNow } from '@/lib/wallClock'
+import { receivedIds } from '@/lib/returnReceived'
 import type { CloseRow } from '@/lib/rentalClose'
 
 type One<T> = T | T[] | null
@@ -47,8 +49,9 @@ export default async function InspeccionVehiculosPage() {
 
   const { data: tenant } = await supabase.from('tenants').select('timezone').eq('id', profile.tenant_id).single()
   const tz = tenant?.timezone ?? 'UTC'
-  const now = new Date()
-  const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: tz }) // YYYY-MM-DD
+  // Las fechas de renta son hora de reloj del negocio → se comparan con wallNow y se leen en 'UTC'
+  const now = wallNow(tz)
+  const dayKey = new Intl.DateTimeFormat('sv-SE', { timeZone: 'UTC' }) // YYYY-MM-DD
   const today = dayKey.format(now)
 
   const select = `
@@ -84,9 +87,12 @@ export default async function InspeccionVehiculosPage() {
 
   // 2 y 3. Retornos
   const enabled = new Set((enabledRows ?? []).map(r => r.id as string))
+  // Ya recibidos (inspección de regreso hecha): esperan a que la oficina cierre el contrato
+  const received = await receivedIds(supabase, profile.tenant_id, (active ?? []).map(r => (r as { id: string }).id))
   const onDate: RentalRow[] = []
   const outOfDate: RentalRow[] = []
   for (const r of (active ?? []) as unknown as RentalRow[]) {
+    if (received.has(r.id)) continue
     if (returnWindow(r as unknown as CloseRow, tz, now) === 'on_date') onDate.push(r)
     else if (enabled.has(r.id)) outOfDate.push(r)
   }
@@ -184,7 +190,7 @@ function RentalCard({ r, column, tz, now, previousDay = false }: { r: RentalRow;
   const date = deliver ? r.start_date : r.end_date
   const open = !deliver && isOpenEnded(r.end_date)
   const fmtDT = (d: string) => new Date(d).toLocaleString('es-DO', {
-    timeZone: tz, weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: true,
+    timeZone: 'UTC', weekday: 'short', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: true,
   })
   const tag = column === 'out_of_date'
     ? { text: outOfDateReason(r as unknown as CloseRow, now), cls: 'bg-red-100 text-red-700' }

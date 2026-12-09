@@ -11,6 +11,8 @@ import AssignVehicleButton from './AssignVehicleButton'
 import ReturnEnableButton from './ReturnEnableButton'
 import { loadVehicleDocuments, VEHICLE_DOC_LABELS } from '@/lib/vehicleDocuments'
 import { returnWindow, outOfDateReason } from '@/lib/returnWindow'
+import { wallNow } from '@/lib/wallClock'
+import { receivedAt } from '@/lib/returnReceived'
 import type { CloseRow } from '@/lib/rentalClose'
 import { isLimitedRole } from '@/lib/roles'
 import AuditHistoryLink from '@/components/dashboard/AuditHistoryLink'
@@ -154,6 +156,8 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
     .select('return_enabled_at, enabler:users!reservations_return_enabled_by_fkey ( full_name )')
     .eq('id', id).eq('tenant_id', profile.tenant_id).maybeSingle()
   const returnEnabledAt = (retRow as { return_enabled_at?: string | null } | null)?.return_enabled_at ?? null
+  // Vehículo ya recibido (inspección de regreso) → el contrato espera a que se cierre en la oficina
+  const vehicleReceivedAt = reservation.status === 'active' ? await receivedAt(supabase, profile.tenant_id, id) : null
   const returnEnabler = (() => {
     const e = (retRow as { enabler?: { full_name: string } | { full_name: string }[] | null } | null)?.enabler
     return (Array.isArray(e) ? e[0] : e)?.full_name ?? null
@@ -182,7 +186,7 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
     ...eventPeople(e as unknown as Record<string, unknown>),
     type: e.type as CalendarEventType, rental_label: rentalLabel,
   }))
-  const todayStr = new Date().toISOString().slice(0, 10)
+  const todayStr = wallNow(tenantTz).toISOString().slice(0, 10)
 
   // ── Equipo entregado y cargos adicionales ───────────────────────────────
   const personName = (v: unknown) => {
@@ -266,7 +270,13 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
       </div>
 
       {/* Recepción: en fecha (aparece sola en Insp. de Veh.) o fuera de fecha (la oficina la habilita) */}
-      {reservation.status === 'active' && (() => {
+      {reservation.status === 'active' && vehicleReceivedAt && (
+        <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
+          <span className="font-medium">Vehículo recibido</span> el {new Date(vehicleReceivedAt).toLocaleString('es-DO', { timeZone: tenantTz, dateStyle: 'short', timeStyle: 'short' })}.
+          {' '}El contrato sigue abierto: revisa cargos y pagos y presiona <span className="font-medium">Cerrar contrato</span>.
+        </div>
+      )}
+      {reservation.status === 'active' && !vehicleReceivedAt && (() => {
         const row = reservation as unknown as CloseRow
         if (returnWindow(row, tenantTz) === 'on_date') {
           return (
@@ -279,7 +289,7 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
         return returnEnabledAt ? (
           <div className="mb-4 rounded-xl border border-green-200 bg-green-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-sm text-green-800">
-              <span className="font-medium">{outOfDateReason(row)}</span> · recepción habilitada
+              <span className="font-medium">{outOfDateReason(row, wallNow(tenantTz))}</span> · recepción habilitada
               {returnEnabler ? ` por ${returnEnabler}` : ''} el {new Date(returnEnabledAt).toLocaleString('es-DO', { timeZone: tenantTz, dateStyle: 'short', timeStyle: 'short' })} 
               <strong> </strong> <Link href="/dashboard/inspeccion-vehiculos" className="font-medium underline">Inspección de vehículos</Link>.
             </p>
@@ -288,7 +298,7 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
         ) : (
           <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-sm text-red-800">
-              <span className="font-medium">{outOfDateReason(row)}</span>: habilita la recepción.
+              <span className="font-medium">{outOfDateReason(row, wallNow(tenantTz))}</span>: habilita la recepción.
             </p>
              {canEnable && <ReturnEnableButton reservationId={reservation.id} enabled={false} />}
           </div>
@@ -323,8 +333,9 @@ export default async function ReservaDetailPage({ params, searchParams }: Props)
           currentStatus={reservation.status}
           origin={reservation.origin}
           isAdmin={isAdmin}
+          canClose={!!vehicleReceivedAt && !isLimitedRole(profile.role)}
         />
-        {reservation.status === 'active' && !openSwap && (
+        {reservation.status === 'active' && !openSwap && !vehicleReceivedAt && (
           <Link
             href={`/dashboard/reservas/${reservation.id}/cambio-vehiculo`}
             className="inline-flex items-center gap-1.5 text-sm px-3 py-2 rounded-lg border border-gray-200 text-gray-600 hover:bg-gray-50 transition-colors"

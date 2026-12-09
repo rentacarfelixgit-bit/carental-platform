@@ -8,13 +8,14 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { returnWindow } from './returnWindow'
+import { wallNow, wallDay } from './wallClock'
+import { receivedAt } from './returnReceived'
 import type { CloseRow } from './rentalClose'
 
 type ScopeRow = CloseRow & { status: string }
 
-export function isDeliveryToday(startDate: string, tz: string, now: Date = new Date()) {
-  const day = new Intl.DateTimeFormat('sv-SE', { timeZone: tz })
-  return day.format(new Date(startDate)) === day.format(now)
+export function isDeliveryToday(startDate: string, tz: string, now: Date = wallNow(tz)) {
+  return wallDay(startDate) === wallDay(now)
 }
 
 /** ¿Esta renta está en la lista del auxiliar hoy? */
@@ -32,6 +33,7 @@ export async function auxiliarCanAttend(supabase: SupabaseClient, tenantId: stri
   const tz = (tenant as { timezone?: string } | null)?.timezone ?? 'UTC'
   if (row.status === 'confirmed') return isDeliveryToday(row.start_date, tz)
   if (row.status !== 'active') return false
+  if (await receivedAt(supabase, tenantId, rentalId)) return false
   if (returnWindow(row, tz) === 'on_date') return true
   const { data: en, error } = await supabase.from('reservations').select('return_enabled_at').eq('id', rentalId).maybeSingle()
   return !error && !!(en as { return_enabled_at?: string | null } | null)?.return_enabled_at

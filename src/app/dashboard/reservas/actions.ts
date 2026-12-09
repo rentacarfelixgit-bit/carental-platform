@@ -13,10 +13,12 @@ import { parseCalendarReturn, calendarHref } from '@/lib/calendarReturn'
 import { randomUUID } from 'crypto'
 import { parseBreakdown, computeBreakdown, selectionFromBreakdown, catalogFromBreakdown, rentalDaysBetween, insuranceColumns, resolveBreakdown, BREAKDOWN_SELECT, CARD_INSURANCES, type CardInsurance } from '@/lib/reservationPrices'
 import { applyCloseAdjustment, totalForDays, previewClose, type CloseRow } from '@/lib/rentalClose'
+import { tenantWallNow, wallNow } from '@/lib/wallClock'
+import { receivedAt } from '@/lib/returnReceived'
 
 const EARLY_CLOSE_ERROR = 'El vehículo regresó antes de lo pactado. Ciérrala con la inspección de entrada completa para elegir cómo cobrar (lo pactado, solo los días usados o con penalización).'
 import { isOpenEnded } from '@/lib/openEnded'
-import { isAdminRole } from '@/lib/roles'
+import { isAdminRole, isLimitedRole } from '@/lib/roles'
 
 export type ReservationFormState = {
   error?: string
@@ -725,10 +727,17 @@ export async function changeReservationStatus(reservationId: string, newStatus: 
     updateData.confirmed_at = new Date().toISOString()
   }
 
-  // Al completar: si se regresó tarde (o no tenía fecha de retorno), ajustar fecha y total
+  // Cerrar contrato (manual, en la oficina): el vehículo ya debe estar recibido.
+  // Se ajustan fecha y total con la hora REAL de recepción (no con la hora en que se cierra):
+  // tardío o sin fecha de retorno → días reales (4 h de tolerancia); adelantado → se cobra lo pactado.
   if (newStatus === 'completed') {
-    const adj = await applyCloseAdjustment(ctx.supabase, ctx.tenantId, ctx.user.id, reservationId)
-    if (adj.error) return { error: /antes de lo pactado/.test(adj.error) ? EARLY_CLOSE_ERROR : adj.error }
+    if (isLimitedRole(ctx.role)) return { error: 'Solo el agente de renta o un administrador puede cerrar el contrato' }
+    const at = await receivedAt(ctx.supabase, ctx.tenantId, reservationId)
+    if (!at) return { error: 'Primero hay que recibir el vehículo (inspección de regreso en Inspección de vehículos).' }
+    const { data: t } = await ctx.supabase.from('tenants').select('timezone').eq('id', ctx.tenantId).single()
+    const tz = (t as { timezone?: string } | null)?.timezone ?? 'UTC'
+    const adj = await applyCloseAdjustment(ctx.supabase, ctx.tenantId, ctx.user.id, reservationId, { earlyMode: 'full' }, wallNow(tz, new Date(at)))
+    if (adj.error) return { error: adj.error }
   }
 
   const { error } = await ctx.supabase
@@ -796,7 +805,7 @@ export async function createQuickInspection(
     const { data: rc } = await ctx.supabase.from('reservations')
       .select('id, start_date, end_date, total_amount, daily_rate, price_breakdown')
       .eq('id', reservationId).eq('tenant_id', ctx.tenantId).single()
-    if (rc && previewClose(rc as CloseRow).kind === 'early') return { error: EARLY_CLOSE_ERROR }
+    if (rc && previewClose(rc as CloseRow, await tenantWallNow(ctx.supabase, ctx.tenantId)).kind === 'early') return { error: EARLY_CLOSE_ERROR }
   }
 
   // Insertar inspección sin fotos

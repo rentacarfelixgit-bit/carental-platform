@@ -5,6 +5,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { returnWindow, outOfDateReason } from './returnWindow'
 import type { CloseRow } from './rentalClose'
+import { wallNow } from './wallClock'
 
 export async function checkReturnAllowed(
   supabase: SupabaseClient, tenantId: string, r: CloseRow,
@@ -16,5 +17,5 @@ export async function checkReturnAllowed(
   const { data, error } = await supabase.from('reservations').select('return_enabled_at').eq('id', r.id).maybeSingle()
   if (error) return { allowed: true }
   if ((data as { return_enabled_at?: string | null } | null)?.return_enabled_at) return { allowed: true }
-  return { allowed: false, reason: outOfDateReason(r) }
+  return { allowed: false, reason: outOfDateReason(r, wallNow(tz)) }
 }

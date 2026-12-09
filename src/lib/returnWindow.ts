@@ -7,18 +7,18 @@
 
 import { previewClose, type CloseRow } from './rentalClose'
 import { isOpenEnded } from './openEnded'
+import { wallNow, wallDay } from './wallClock'
 
 export type ReturnWindow = 'on_date' | 'out_of_date'
 
-export function returnWindow(r: CloseRow, tz: string, now: Date = new Date()): ReturnWindow {
+export function returnWindow(r: CloseRow, tz: string, now: Date = wallNow(tz)): ReturnWindow {
   if (isOpenEnded(r.end_date)) return 'out_of_date'
-  const day = new Intl.DateTimeFormat('sv-SE', { timeZone: tz }) // YYYY-MM-DD
-  const dueDayReached = day.format(new Date(r.end_date)) <= day.format(now)
+  const dueDayReached = wallDay(r.end_date) <= wallDay(now)
   return dueDayReached && previewClose(r, now).kind === 'none' ? 'on_date' : 'out_of_date'
 }
 
 /** Texto corto del motivo por el que está fuera de fecha */
-export function outOfDateReason(r: CloseRow, now: Date = new Date()): string {
+export function outOfDateReason(r: CloseRow, now: Date): string {
   const k = previewClose(r, now).kind
   return k === 'open' ? 'Sin fecha de retorno' : k === 'late' ? 'Regreso atrasado' : 'Regreso adelantado'
 }
